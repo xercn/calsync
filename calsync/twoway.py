@@ -248,6 +248,13 @@ class Engine:
                 else:
                     action = "drop"
             label = self._label(oc or gc or {})
+            if action in ("del_g", "recreate_o", "drop"):
+                # Replacements belong to the old pair, even after a mode switch.
+                # Retiring these tracked replicas is allowed in O→G too; count
+                # their Outlook deletions so preview caps and the guard cover them.
+                n = len(self.state.mirror_rows(self._restore_mid(p)))
+                if n:
+                    self.counts["-oi"] = self.counts.get("-oi", 0) + n
             if action == "none":
                 if o and g and oc == gc and not self.dry and (canon.digest(oc), canon.digest(gc)) != (p.o_hash, p.g_hash):
                     self._store(o, g, p.kind)
@@ -260,18 +267,18 @@ class Engine:
                 self._add("~o", lambda o=o, g=g, k=p.kind: self.g2o(o, g, k), label)
             elif action == "del_o":
                 self._add("-o", lambda p=p: (self._delete_o_pair(p),
-                                             self.state.drop_pair(self.mid, p.o_id)), label,
+                                             self._drop_pair(p)), label,
                           count=1 + len(self.state.mirror_rows(self._restore_mid(p))))
             elif action == "del_g":
                 self._add("-g", lambda p=p: (self.gcal.delete(self.target, p.g_id),
-                                             self.state.drop_pair(self.mid, p.o_id)), label)
+                                             self._drop_pair(p)), label)
             elif action == "recreate_g":
                 self._add("+g", lambda o=o, k=p.kind: self.create_g(o, k), label)
             elif action == "recreate_o":
-                self._add("+o", lambda p=p, g=g: (self.state.drop_pair(self.mid, p.o_id),
+                self._add("+o", lambda p=p, g=g: (self._drop_pair(p),
                                                   self.create_o(g, p.kind)), label)
-            elif action == "drop" and not self.dry:
-                self.state.drop_pair(self.mid, p.o_id)
+            elif action == "drop":
+                self.actions.append(("drop", label, lambda p=p: self._drop_pair(p)))
 
         # events in Google carrying this mapping's tag but missing from the state db (state db lost): recover via the
         # Outlook ID in the tag
@@ -381,9 +388,13 @@ class Engine:
 
     def _delete_o_pair(self, p):
         self.graph.delete_event(p.o_id, self.otz)
+
+    def _drop_pair(self, p):
+        # Keep tracking until deletion succeeds, so a failed cleanup is retried.
         for oid, _ in self.state.mirror_rows(self._restore_mid(p)).values():
             self.graph.delete_event(oid, self.otz)
         self.state.clear_mirror(self._restore_mid(p))
+        self.state.drop_pair(self.mid, p.o_id)
 
     def _restore_mid(self, p):
         return self.mid + ":instances:" + p.o_id

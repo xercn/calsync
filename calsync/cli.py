@@ -147,7 +147,8 @@ def sync_all(cfg, ctx, *, dry_run, force=False, verbose=False, only=None, caps=N
         if only and m.name not in only:
             continue
         before = len(errors)
-        row = {"kind": "a" if m.target != cfg.b_target else "sync", "name": m.name, "target": m.target}
+        use_engine = m.mode in ("g2o", "o2g", "two-way")
+        row = {"kind": "a" if use_engine else "sync", "name": m.name, "target": m.target}
         rows.append(row)
         try:
             managed_source = (cfg.managed_active and
@@ -171,7 +172,7 @@ def sync_all(cfg, ctx, *, dry_run, force=False, verbose=False, only=None, caps=N
                 loc["to_create"] = sorted(pending)
                 managed.save_local(cfg, loc)
             mid = render.map_id(cal_id, m.target)
-            if m.target != cfg.b_target:
+            if use_engine:
                 ns = argparse.Namespace(dry_run=dry_run, force=force, verbose=verbose)
                 errors += _run_two_way(cfg, ns, graph, gcal, m, cal_id, mid, narrow, wide, row, caps)
                 if len(errors) > before:

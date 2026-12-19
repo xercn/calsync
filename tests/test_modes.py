@@ -144,6 +144,90 @@ class DirectionTest(unittest.TestCase):
         eng._plan_instances(p, o, g)
         self.assertEqual(eng.counts, {})
 
+    def restored_series(self):
+        eng, p, o, g, oi, gi = self.instance_engine("g2o", have_o=False)
+        o.update(type="seriesMaster", recurrence=tw.recur.rrule_to_graph(
+            ["RRULE:FREQ=DAILY;COUNT=3"], tw.date(2026, 10, 20)))
+        g["recurrence"] = ["RRULE:FREQ=DAILY;COUNT=3"]
+        self.g.ev[g["id"]].update(g)
+        del self.o.ev[oi["id"]]
+        self.g.ev.pop(gi["id"])
+        eng._store(o, g, "series")
+        eng._plan_instances(p, o, g)
+        eng.execute()
+        self.assertEqual(eng.errors, [])
+        restored = self.state.mirror_rows(eng._restore_mid(p))
+        self.assertEqual(len(restored), 1)
+        return eng, p, o, g, next(iter(restored.values()))[0]
+
+    def test_restored_occurrence_removed_after_mode_switch_and_series_delete(self):
+        for mode in ("o2g", "two-way"):
+            with self.subTest(mode=mode):
+                self.setUp()
+                eng, p, o, g, replacement = self.restored_series()
+                self.m.mode = mode
+                del self.o.ev[o["id"]]
+                self.g.instances = lambda *a: []
+                self.assertEqual(self.run_once(), "-g=1 -oi=1")
+                self.assertNotIn(replacement, self.o.ev)
+                self.assertEqual(self.state.mirror_rows(eng._restore_mid(p)), {})
+                self.assertEqual(self.state.pairs("m1"), [])
+                self.assertEqual(self.run_once(), "no changes")
+                self.assertEqual(self.titles(), ([], []))
+
+    def test_restored_occurrence_removed_before_recreating_outlook_series(self):
+        eng, p, o, g, replacement = self.restored_series()
+        del self.o.ev[o["id"]]
+        self.g.instances = lambda *a: []
+        self.assertEqual(self.run_once(), "+o=1 -oi=1")
+        self.assertNotIn(replacement, self.o.ev)
+        self.assertEqual(self.state.mirror_rows(eng._restore_mid(p)), {})
+        self.assertEqual((len(self.o.ev), len(self.g.ev)), (1, 1))
+        recreated = next(iter(self.o.ev.values()))
+        self.assertIn("recurrence", recreated)
+        # The real Graph response identifies recurring creates as seriesMaster.
+        recreated["type"] = "seriesMaster"
+        self.assertEqual(self.run_once(), "no changes")
+
+    def test_restored_occurrence_removed_when_both_masters_gone(self):
+        eng, p, o, g, replacement = self.restored_series()
+        del self.o.ev[o["id"]]
+        del self.g.ev[g["id"]]
+        self.g.instances = lambda *a: []
+        self.assertEqual(self.run_once(), "-oi=1")
+        self.assertNotIn(replacement, self.o.ev)
+        self.assertEqual(self.state.mirror_rows(eng._restore_mid(p)), {})
+        self.assertEqual(self.state.pairs("m1"), [])
+        self.assertEqual(self.run_once(), "no changes")
+
+    def test_restore_cleanup_failure_keeps_pair_and_rows_for_retry(self):
+        eng, p, o, g, replacement = self.restored_series()
+        del self.o.ev[o["id"]]
+        del self.g.ev[g["id"]]
+        self.g.instances = lambda *a: []
+        eng.actions, eng.counts = [], {}
+        eng.plan()
+        with mock.patch.object(self.o, "delete_event", side_effect=OSError("offline failure")):
+            eng.execute()
+        self.assertTrue(eng.errors)
+        self.assertEqual(len(self.state.pairs("m1")), 1)
+        self.assertTrue(self.state.mirror_rows(eng._restore_mid(p)))
+        self.assertEqual(self.run_once(), "-oi=1")
+        self.assertNotIn(replacement, self.o.ev)
+
+    def test_restore_cleanup_dry_run_preserves_pair_and_counts_outlook_deletes(self):
+        eng, p, o, g, replacement = self.restored_series()
+        del self.o.ev[o["id"]]
+        del self.g.ev[g["id"]]
+        eng.dry = True
+        eng.actions, eng.counts = [], {}
+        with mock.patch.object(self.o, "delete_event", side_effect=AssertionError("dry-run write")):
+            eng.plan()
+        self.assertEqual(eng.counts, {"-oi":1})
+        self.assertIn(replacement, self.o.ev)
+        self.assertEqual(len(self.state.pairs("m1")), 1)
+        self.assertTrue(self.state.mirror_rows(eng._restore_mid(p)))
+
     def test_o2g_instance_edits_and_cancellation_never_write_outlook(self):
         eng, p, o, g, oi, gi = self.instance_engine("o2g")
         self.forbid(self.o, ("create_event", "patch_event", "delete_event"))
@@ -218,6 +302,79 @@ class ModelTest(tm.Base):
         self.assertEqual(self.posted("/agent/applied")[-1]["ok"], True)
         self.assertTrue(any(m.name == "A-Outlook" for m in self.cfg.mappings))
         self.assertEqual(managed.local(self.cfg)["body"], old)
+
+    def test_v1_applied_migration_reports_a_mode_changes_and_stops(self):
+        with open(self.path, "a") as f:
+            f.write('\n[[sync]]\nname="A-Todoist"\nsource="Todoist"\n'
+                    'target="todoist@group.calendar.google.com"\nmode="two-way"\n')
+        self.cfg = config.load(self.path)
+        self.ctx.graph.cals.append({"name":"Todoist", "id":"c-todoist", "canEdit":True})
+        self.ctx.graph.ev["c-cal"] = {}
+        self.cycle(confirmed={"id":1,"body":{"b_merge":["Calendar"],"mirrors":[]}})
+        self.assertTrue(self.posted("/agent/applied")[-1]["ok"])
+        body = managed.current_body(self.cfg)
+        for c in body["calendars"]:
+            c["a_mode"] = "g2o"
+        self.cycle(draft={"id":2,"body":body})
+        preview = self.posted("/agent/preview")[-1]
+        self.assertEqual(preview["errors"], [])
+        self.assertEqual({r["name"]:r["state"] for r in preview["rows"] if r["kind"] == "a"},
+                         {"A-Calendar":"mode-change", "A-Todoist":"mode-change"})
+        for c in body["calendars"]:
+            c["a_mode"] = "off"
+        self.cycle(draft={"id":3,"body":body})
+        preview = self.posted("/agent/preview")[-1]
+        self.assertEqual({r["name"] for r in preview["rows"] if r["state"] == "stop"},
+                         {"A-Calendar", "A-Todoist"})
+        self.cycle(confirmed={"id":3,"body":body,"preview":preview})
+        self.assertTrue(self.posted("/agent/applied")[-1]["ok"])
+        self.assertEqual({lo["name"] for lo in managed.local(self.cfg)["leftovers"] if lo["kind"] == "a"},
+                         {"A-Calendar", "A-Todoist"})
+        self.assertTrue(all(lo["mode"] == "two-way" for lo in managed.local(self.cfg)["leftovers"] if lo["kind"] == "a"))
+        self.assertFalse(any(m.target != tm.B for m in self.cfg.mappings))
+
+    def test_inventory_inexpressible_mappings_surface_error_without_crash(self):
+        for option, message in (("duplicate", "multiple A targets"),
+                                ("reminders", "cannot express A options"),
+                                ("prefix", "cannot express A options")):
+            with self.subTest(option=option):
+                raw = config.read_raw(self.path)
+                extra = dict(raw["sync"][0], name="A-Alternate", target="other@gmail.com")
+                if option == "duplicate":
+                    raw["sync"].append(extra)
+                else:
+                    raw["sync"][0][option] = "none" if option == "reminders" else "[Outlook] "
+                    if option == "prefix":
+                        raw["sync"][0]["mode"] = "one-way"
+                cfg = config.parse(raw, self.path)
+                managed.upload_inventory(cfg, self.ctx, log=lambda *a:None)
+                inv = self.posted("/agent/inventory")[-1]
+                self.assertIsNone(inv["current"])
+                self.assertIn(message, inv["current_error"])
+                self.assertIn("outlook", inv)
+                self.assertIn(tm.A_TW, inv["google_access"])
+
+    def test_handwritten_one_way_uses_legacy_planner_and_preserves_prefix(self):
+        for managed_section in (False, True):
+            with self.subTest(managed=managed_section):
+                raw = config.read_raw(self.path)
+                raw.pop("mirror", None)
+                raw["sync"] = [dict(name="B-Calendar", source="Calendar", target=tm.B,
+                                    prefix="[Outlook] "),
+                               dict(name="Custom", source="Personal", target=tm.A_TW,
+                                    prefix="[Outlook] ")]
+                if not managed_section:
+                    raw.pop("managed")
+                cfg = config.parse(raw, self.path)
+                with mock.patch.object(sync, "plan", wraps=sync.plan) as plan, \
+                     mock.patch.object(twoway.Engine, "plan", side_effect=AssertionError("wrong planner")):
+                    errs, rows = cli.sync_all(cfg, self.ctx, dry_run=False)
+                self.assertEqual(errs, [])
+                self.assertEqual(plan.call_count, 2)
+                self.assertTrue(all(r["kind"] == "sync" for r in rows))
+                self.assertTrue(self.ctx.gcal.cal[tm.B])
+                self.assertTrue(all(e["summary"].startswith("[Outlook] ")
+                                    for e in self.ctx.gcal.cal[tm.B].values()))
 
     def test_managed_pair_overrides_handwritten_pair(self):
         raw = config.read_raw(self.path)

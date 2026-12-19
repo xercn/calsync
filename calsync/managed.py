@@ -392,7 +392,16 @@ def cycle(cfg, ctx, poll=None, log=print):
 
 def _applied_body(cfg, loc):
     if loc.get("rev"):
-        return loc["body"]
+        body = loc["body"]
+        if "calendars" in body:
+            return body
+        # V1 owned only B and mirrors; its effective A legs still come from TOML.
+        cs = {c["name"]: dict(c) for c in calendars(body)}
+        for c in calendars(current_body(cfg)):
+            if c.get("a_mode", "off") != "off":
+                row = cs.setdefault(c["name"], {"name": c["name"], "b_merge": False})
+                row.update(google_id=c["google_id"], a_mode=c["a_mode"])
+        return {"calendars": list(cs.values()), "mirrors": body.get("mirrors", [])}
     try:
         return current_body(cfg)
     except ValueError:
@@ -446,7 +455,7 @@ def preview(cfg, ctx, api, loc, draft, subs, log):
         for kind, name, target in sorted(old_p - new_p):
             rows.append({"kind": kind, "name": name, "target": target, "state": "stop",
                          "existing": _count(cfg, ctx, _leftover(cfg, ctx, kind, name, target, old))})
-    except (ApplyError, config.ConfigError, OSError) as e:
+    except (ApplyError, config.ConfigError, ValueError, OSError) as e:
         errors.append(f"{e.__class__.__name__}: {e}")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -460,10 +469,11 @@ def apply(cfg, ctx, api, loc, conf, subs, log):
     from .cli import sync_all
     rev, body = conf["id"], conf["body"]
     subs_dir = os.path.join(mdir(cfg), "subs")
-    old = _applied_body(cfg, loc)
-    added = creation_names(body) - creation_names(old)
-    keep = set(refs(old))
+    keep = set(refs(loc.get("body") or {}))
     try:
+        old = _applied_body(cfg, loc)
+        added = creation_names(body) - creation_names(old)
+        keep = set(refs(old))
         if conf.get("seed"):
             if normalize(body) != normalize(current_body(cfg)):
                 raise ApplyError("imported settings differ from config.toml")
@@ -637,8 +647,6 @@ def upload_inventory(cfg, ctx, log=print, api=None, last_run=None):
         "at": int(time.time()), "version": _version(), "b_target": cfg.b_target, "a_account": cfg.a_account,
         "sa_email": getattr(ctx.gcal, "email", ""), "timezone": cfg.timezone, "managed_rev": loc.get("rev"),
         "outlook": [{"name": c["name"], "canEdit": bool(c.get("canEdit")), "calsync": c["id"] in mine} for c in ctx.cals],
-        "google_access": {gid: ctx.gcal.check_access(gid) for gid in
-                          {c.get("google_id") for c in calendars(current_body(cfg)) if c.get("google_id")}},
         "two_way": [{"name": m.name, "source": m.source, "target": m.target} for m in cfg.mappings if m.mode == "two-way"],
         "last_run": last_run or _read(os.path.join(mdir(cfg), "last_run.json"), None),
     }
@@ -651,6 +659,10 @@ def upload_inventory(cfg, ctx, log=print, api=None, last_run=None):
         inv["current"] = current_body(cfg)
     except ValueError as e:
         inv["current"], inv["current_error"] = None, str(e)
+    # Inventory remains useful even when a hand-written route cannot fit the page model.
+    inv["google_access"] = {gid: ctx.gcal.check_access(gid) for gid in
+                            ({m.target for m in cfg.mappings if m.target != cfg.b_target} |
+                             {c["google_id"] for c in calendars(inv["current"] or {}) if c.get("google_id")})}
     left, keep = [], []
     for lo in loc.get("leftovers") or []:
         try:

@@ -25,6 +25,7 @@ from . import canon, recur, render
 from .state import Pair
 
 UTC = ZoneInfo("UTC")
+EXTERNAL_WARNING_MIN = 10  # preview heuristic; warning only
 
 
 def decide(*, have_o, have_g, o_changed, g_changed, o_newer, outlook_auth, equal=False):
@@ -95,6 +96,7 @@ class Engine:
         self.m, self.mid, self.cal_id, self.target = mapping, mid, cal_id, mapping.target
         self.narrow, self.wide, self.log, self.dry = narrow, wide, log, dry_run
         self.tz, self.otz = cfg.timezone, cfg.outlook_timezone
+        self.direction = "o2g" if mapping.mode == "one-way" else mapping.mode
         self.errors = []
         self.actions = []       # (description, count category, callable)
         self.counts = {}
@@ -113,8 +115,11 @@ class Engine:
     def _err(self, msg):
         self.errors.append(f"{self.m.name}: {msg}")
 
-    def _add(self, kind, fn, label=""):
-        self.counts[kind] = self.counts.get(kind, 0) + 1
+    def _add(self, kind, fn, label="", count=1):
+        side = kind[1]
+        if (self.direction == "g2o" and side == "g") or (self.direction == "o2g" and side == "o"):
+            raise ValueError(f"{self.direction} forbids {kind}")
+        self.counts[kind] = self.counts.get(kind, 0) + count
         self.actions.append((kind, label, fn))
 
     # ---- write to Google (from Outlook)
@@ -159,7 +164,8 @@ class Engine:
         c = self.gc(g)
         body = canon.to_outlook(c, (*canon.FIELDS, "rule"), self.otz, g.get("recurrence"), self.tz)
         o = self.graph.create_event(self.cal_id, body, self.otz)
-        g = self._tag_google(g, o)
+        if self.direction != "g2o":
+            g = self._tag_google(g, o)
         self._store(o, g, kind)
 
     def g2o(self, o, g, kind):
@@ -201,7 +207,11 @@ class Engine:
         pairs = self.state.pairs(self.mid)
         by_o = {p.o_id: p for p in pairs}
         by_g = {p.g_id: p for p in pairs}
+        self.unmarked_native = sum(gid not in by_g and not
+                                   ((g.get("extendedProperties") or {}).get("private") or {}).get("calsync")
+                                   for gid, g in g_items.items())
         self.pair_count = len(pairs)
+        restored_ids = {oid for p in pairs for oid, _ in self.state.mirror_rows(self._restore_mid(p)).values()}
 
         for p in pairs:
             o, g = o_items.get(p.o_id), g_items.get(p.g_id)
@@ -227,6 +237,16 @@ class Engine:
                 outlook_auth=_outlook_auth(o),
                 equal=oc is not None and oc == gc,
             )
+            if self.direction in ("g2o", "o2g"):
+                source, dest = (g, o) if self.direction == "g2o" else (o, g)
+                if source and dest:
+                    action = "none" if oc == gc else self.direction
+                elif source:
+                    action = "recreate_o" if self.direction == "g2o" else "recreate_g"
+                elif dest:
+                    action = "del_o" if self.direction == "g2o" else "del_g"
+                else:
+                    action = "drop"
             label = self._label(oc or gc or {})
             if action == "none":
                 if o and g and oc == gc and not self.dry and (canon.digest(oc), canon.digest(gc)) != (p.o_hash, p.g_hash):
@@ -239,8 +259,9 @@ class Engine:
             elif action == "g2o":
                 self._add("~o", lambda o=o, g=g, k=p.kind: self.g2o(o, g, k), label)
             elif action == "del_o":
-                self._add("-o", lambda p=p: (self.graph.delete_event(p.o_id, self.otz),
-                                             self.state.drop_pair(self.mid, p.o_id)), label)
+                self._add("-o", lambda p=p: (self._delete_o_pair(p),
+                                             self.state.drop_pair(self.mid, p.o_id)), label,
+                          count=1 + len(self.state.mirror_rows(self._restore_mid(p))))
             elif action == "del_g":
                 self._add("-g", lambda p=p: (self.gcal.delete(self.target, p.g_id),
                                              self.state.drop_pair(self.mid, p.o_id)), label)
@@ -262,13 +283,18 @@ class Engine:
 
         # newly appeared Outlook events
         for o_id, o in o_items.items():
-            if o_id in by_o:
+            if o_id in by_o or o_id in restored_ids:
                 continue
             kind = "series" if o.get("type") == "seriesMaster" else "single"
             g_id = tagged.pop(o_id, None)
             if g_id:     # synced before, state db lost: re-pair, Outlook wins
                 g = g_items.pop(g_id)
-                self._add("~g", lambda o=o, g=g, k=kind: self.o2g(o, g, k), self._label(self.oc(o)))
+                if self.direction == "g2o":
+                    self._add("~o", lambda o=o, g=g, k=kind: self.g2o(o, g, k), self._label(self.gc(g)))
+                else:
+                    self._add("~g", lambda o=o, g=g, k=kind: self.o2g(o, g, k), self._label(self.oc(o)))
+                continue
+            if self.direction == "g2o":
                 continue
             if kind == "single" and not render.overlaps(o, self.tz, *self.narrow):
                 continue
@@ -276,11 +302,11 @@ class Engine:
 
         # newly appeared Google events
         for g_id, g in g_items.items():
-            if g_id in by_g:
+            if g_id in by_g or self.direction == "o2g":
                 continue
             props = (g.get("extendedProperties") or {}).get("private") or {}
             kind = "series" if g.get("recurrence") else "single"
-            if props.get("calsync_map") == self.mid:
+            if props.get("calsync_map") == self.mid and self.direction != "g2o":
                 src = props.get("calsync_src")
                 if src and src not in o_items and src not in by_o and self.graph.get_event(src, self.otz, self.cal_id) is None:
                     # state db lost, and the Outlook event is also deleted
@@ -303,6 +329,11 @@ class Engine:
              if e.get("originalStart")}
         G = {_inst_key(e["originalStartTime"], all_day, self.tz): e
              for e in self.gcal.instances(self.target, p.g_id, self.wide[0], self.wide[1])}
+        for key, (oid, _) in self.state.mirror_rows(self._restore_mid(p)).items():
+            if key not in O:
+                restored = self.graph.get_event(oid, self.otz, self.cal_id)
+                if restored:
+                    O[key] = restored
         stored = self.state.insts(self.mid, p.o_id)
         auth = _outlook_auth(o_master)
         for key in set(O) | set(G):
@@ -324,22 +355,48 @@ class Engine:
                     o_wins = o.get("type") == "exception"
                 else:
                     o_ch, g_ch = oh != st[0], gh != st[1]
-                    if not (o_ch or g_ch):
+                    if not (o_ch or g_ch) and self.direction == "two-way":
                         continue
                     o_wins = auth or (o_ch and (not g_ch or _o_mod(o) >= _g_mod(g)))
+                if self.direction == "g2o":
+                    o_wins, auth = False, False
+                elif self.direction == "o2g":
+                    o_wins = True
                 if o_wins or auth:
                     self._add("~gi", lambda p=p, key=key, o=o, g=g: self._inst_o2g(p, key, o, g), label)
                 else:
                     self._add("~oi", lambda p=p, key=key, o=o, g=g: self._inst_g2o(p, key, o, g), label)
             elif o:      # this instance was cancelled in Google
-                if auth:
+                if self.direction == "o2g" or (self.direction == "two-way" and auth):
                     self._add("+gi", lambda p=p, key=key, o=o: self._inst_restore_g(p, key, o, all_day), label)
                 else:
                     self._add("-oi", lambda p=p, key=key, o=o: (self.graph.delete_event(o["id"], self.otz),
                                                                self.state.drop_inst(self.mid, p.o_id, key)), label)
             else:        # this instance was cancelled in Outlook
+                if self.direction == "g2o":
+                    self._add("+oi", lambda p=p, key=key, g=g: self._inst_restore_o(p, key, g), label)
+                    continue
                 self._add("-gi", lambda p=p, key=key, g=g: (self.gcal.delete(self.target, g["id"]),
                                                            self.state.drop_inst(self.mid, p.o_id, key)), label)
+
+    def _delete_o_pair(self, p):
+        self.graph.delete_event(p.o_id, self.otz)
+        for oid, _ in self.state.mirror_rows(self._restore_mid(p)).values():
+            self.graph.delete_event(oid, self.otz)
+        self.state.clear_mirror(self._restore_mid(p))
+
+    def _restore_mid(self, p):
+        return self.mid + ":instances:" + p.o_id
+
+    def _inst_restore_o(self, p, key, g):
+        # Graph cannot uncancel an occurrence. Keep a tracked standalone replacement;
+        # it participates in the same instance key and never becomes a new native event.
+        gc = self.gc(g)
+        body = canon.to_outlook(gc, canon.FIELDS, self.otz)
+        o = self.graph.create_event(self.cal_id, body, self.otz)
+        oh, gh = canon.digest(self.oc(o)), canon.digest(gc)
+        self.state.put_mirror(self._restore_mid(p), key, o["id"], oh)
+        self.state.put_inst(self.mid, p.o_id, key, oh, gh)
 
     def _inst_o2g(self, p, key, o, g):
         body = render.render(o, mid=self.mid, tz=self.tz, reminders=self.m.reminders)
@@ -373,7 +430,7 @@ class Engine:
     def summary(self):
         # + created, ~ modified, - deleted; o / g = written to Outlook / Google; an "i" suffix means a single instance
         # within a series
-        order = ["+o", "+g", "~o", "~g", "-o", "-g", "~oi", "~gi", "-oi", "-gi", "+gi"]
+        order = ["+o", "+g", "~o", "~g", "-o", "-g", "~oi", "~gi", "-oi", "-gi", "+gi", "+oi"]
         parts = [f"{k}={self.counts[k]}" for k in order if self.counts.get(k)]
         return " ".join(parts) or "no changes"
 

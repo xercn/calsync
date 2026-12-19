@@ -189,13 +189,31 @@ function cleanName(s, what) {
 // → normalized body; inv = latest inventory uploaded by the server (may be empty), subIds = existing subscription IDs
 export function validateBody(body, inv, subIds) {
   if (!body || typeof body !== "object") throw bad("body must be an object");
-  const bm = body.b_merge || [];
+  const v2 = Array.isArray(body.calendars);
+  const cs = v2 ? body.calendars : (body.b_merge || []).map(name => ({name, b_merge: true}));
+  if (!Array.isArray(cs) || cs.length > 50) throw bad("calendars invalid");
+  const seen = new Set(), gids = new Set();
+  const calendars = cs.map(c => {
+    const name = cleanName(c.name, "calendar name");
+    if (seen.has(name)) throw bad("duplicate calendar: " + name);
+    seen.add(name);
+    const a_mode = c.a_mode || "off";
+    if (!["off", "g2o", "o2g", "two-way"].includes(a_mode)) throw bad("invalid A mode");
+    const google_id = typeof c.google_id === "string" ? c.google_id.trim() : "";
+    if (google_id && (!GCAL_ID.test(google_id) || google_id === inv?.b_target)) throw bad("invalid Google A ID");
+    if (a_mode !== "off" && google_id) {
+      if (gids.has(google_id)) throw bad("Google A calendar used twice");
+      gids.add(google_id);
+    }
+    return {name, google_id, a_mode, b_merge: !!c.b_merge};
+  });
+  const bm = calendars.filter(c => c.b_merge).map(c => c.name);
   if (!Array.isArray(bm) || bm.length > LIMIT.b_merge) throw bad("b_merge invalid");
   const b_merge = [...new Set(bm.map((s) => cleanName(s, "b_merge")))];
   const ms = body.mirrors || [];
   if (!Array.isArray(ms) || ms.length > LIMIT.mirrors) throw bad("mirrors invalid");
   const bTarget = inv && inv.b_target;
-  const twoWay = new Set(((inv && inv.two_way) || []).map((x) => x.target));
+  const twoWay = v2 ? gids : new Set(((inv && inv.two_way) || []).map((x) => x.target));
   const names = new Set(), outNames = new Set();
   const mirrors = ms.map((m, i) => {
     if (!m || typeof m !== "object") throw bad(`mirror #${i + 1} invalid`);
@@ -215,7 +233,7 @@ export function validateBody(body, inv, subIds) {
       const on = out.outlook_name || name;
       if (outNames.has(on)) throw bad(`two mirrors would use the same Outlook calendar: ${on}`);
       outNames.add(on);
-      if (b_merge.includes(on)) throw bad(`${on}: a mirrored Outlook calendar cannot also be merged into B (loop)`);
+      if (b_merge.includes(on) || calendars.some(c => c.name === on && c.a_mode !== "off")) throw bad(`${on}: a mirrored Outlook calendar cannot also be merged into B (loop)`);
     }
     out.a = typeof m.a === "string" ? m.a.trim() : "";
     if (out.a && !GCAL_ID.test(out.a)) throw bad(`${name}: Google A calendar ID looks wrong`);
@@ -224,7 +242,7 @@ export function validateBody(body, inv, subIds) {
     if (!out.outlook && !out.a && !out.b) throw bad(`${name}: pick at least one target`);
     return out;
   });
-  return { b_merge, mirrors };
+  return v2 ? { calendars, mirrors } : { b_merge, mirrors };
 }
 
 function subRefs(body) {
@@ -264,7 +282,7 @@ async function api(req, env, url, who) {
       if ((draft.base ?? null) !== (applied ? applied.id : null)) throw new HttpErr(409, "settings changed meanwhile; save again");
       if (!draft.preview) throw new HttpErr(409, "no preview yet");
       const errs = (draft.preview.errors || []).length + (draft.preview.rows || []).filter((r) => r.error).length;
-      if (errs) throw new HttpErr(409, "the preview has errors; fix them or preview again");
+      if (errs || draft.preview.confirm_disabled) throw new HttpErr(409, "the preview has errors; fix them or preview again");
       await run(env, "UPDATE revs SET status = 'confirmed', confirmed_at = ? WHERE id = ? AND status = 'draft'", now(), draft.id);
     }
     await audit(env, who, p.slice(5), { id: draft.id });
@@ -388,7 +406,7 @@ async function agent(req, env, url) {
   }
   if (p === "/agent/preview") {
     const b = await readJson(req, LIMIT.preview);
-    const prev = JSON.stringify({ rows: b.rows || [], errors: b.errors || [] });
+    const prev = JSON.stringify({ rows: b.rows || [], errors: b.errors || [], confirm_disabled: !!b.confirm_disabled });
     await run(env, "UPDATE revs SET preview = ?, preview_at = ? WHERE id = ? AND status = 'draft'", prev, now(), b.rev | 0);
     return json({ ok: true });
   }

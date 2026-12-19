@@ -101,6 +101,12 @@ class GCal:
     def delete(self, cal, gid):
         del self.cal[cal][gid]
 
+    def list_all(self, cal, *args):
+        return list(self.cal.get(cal, {}).values())
+
+    def get(self, cal, gid):
+        return self.cal.get(cal, {}).get(gid)
+
     def check_access(self, cal):
         return None
 
@@ -412,7 +418,8 @@ class ManagedSourceTest(Base):
 class GenerateTest(Base):
     def test_current_body(self):
         self.assertEqual(managed.current_body(self.cfg), {
-            "b_merge": ["Calendar", "Personal"],
+            "calendars": [{"name": "Calendar", "google_id": A_TW, "a_mode": "two-way", "b_merge": True},
+                          {"name": "Personal", "google_id": "", "a_mode": "off", "b_merge": True}],
             "mirrors": [{"name": "携程", "outlook": True, "outlook_name": "", "icloud": "携程", "a": A_XC, "b": True}]})
 
     def test_toml_round_trip_keeps_two_way_and_replaces_rest(self):

@@ -109,16 +109,21 @@ function call(path, body) {
 function inv() { return (S && S.inventory) || {}; }
 function bTarget() { return inv().b_target || "B"; }
 function sourceRev() { return S.draft || S.applied || null; }
-function emptyBody() { return { b_merge: [], mirrors: [] }; }
+function emptyBody() { return { calendars: [], mirrors: [] }; }
 
 function fromBody(b) {
   var m = clone(b || emptyBody());
+  if (!m.calendars) {
+    m.calendars = (inv().current && inv().current.calendars || []).map(function(c) { var x = clone(c); x.b_merge = (m.b_merge || []).indexOf(c.name) >= 0; return x; });
+    (m.b_merge || []).forEach(function(n) { if (!m.calendars.some(function(c) { return c.name === n; })) m.calendars.push({name:n, google_id:"", a_mode:"off", b_merge:true}); });
+  }
+  delete m.b_merge;
   m.mirrors.forEach(function (x) { x._wantA = !!x.a; });
   return m;
 }
 function strip(m) {
   return {
-    b_merge: m.b_merge.slice().sort(),
+    calendars: m.calendars.map(function(c) { return {name:c.name, google_id:(c.google_id || "").trim(), a_mode:c.a_mode || "off", b_merge:!!c.b_merge}; }).sort(function(a,b) { return a.name.localeCompare(b.name); }),
     mirrors: m.mirrors.map(function (x) {
       var o = { name: x.name };
       if (x.icloud) o.icloud = x.icloud; else o.sub = x.sub;
@@ -262,46 +267,47 @@ function subsCard() {
 }
 
 function bCard() {
-  var mirOut = {};
-  M.mirrors.forEach(function (x) { if (x.outlook) mirOut[x.outlook_name || x.name] = 1; });
-  var twoWay = {}; (inv().two_way || []).forEach(function (x) { twoWay[x.source] = 1; });
-  var cals = outlookCals().filter(function (c) { return !c.calsync; });
-  var names = cals.map(function (c) { return c.name; });
-  M.b_merge.forEach(function (n) { if (names.indexOf(n) < 0) names.push(n); });
-  var rows = names.map(function (n) {
-    var on = M.b_merge.indexOf(n) >= 0;
-    var c = cals.find(function (x) { return x.name === n; });
-    return h("label", { style: "margin:4px 14px 4px 0" }, h("input", { type: "checkbox", checked: on, disabled: locked() || mirOut[n], onchange: function (e) {
-      if (e.target.checked) M.b_merge.push(n); else M.b_merge = M.b_merge.filter(function (x) { return x !== n; });
-      render();
-    } }), n, !c ? h("span", { class: "chip err" }, "Outlook 里没找到") : null,
-      twoWay[n] ? h("span", { class: "chip" }, "A 双向") : null,
-      c && !c.canEdit ? h("span", { class: "chip" }, "只读") : null);
+  var names = outlookCals().filter(function(c) { return !c.calsync; }).map(function(c) { return c.name; });
+  M.calendars.forEach(function(c) { if (names.indexOf(c.name) < 0) names.push(c.name); });
+  var rows = names.map(function(n) {
+    var c = M.calendars.find(function(x) { return x.name === n; });
+    var unset = !c;
+    c = c || {name:n, google_id:"", a_mode:"off", b_merge:false};
+    function save() { if (unset) { M.calendars.push(c); unset = false; } render(); }
+    var acl = (inv().google_access || {})[c.google_id];
+    return h("div", {class:"row"}, h("span", {class:"nm"}, n),
+      h("select", {disabled:locked(), onchange:function(e) { c.a_mode=e.target.value; save(); }},
+        [["off","不同步"],["g2o","G→O"],["o2g","O→G"],["two-way","双向"]].map(function(x) { return h("option", {value:x[0], selected:c.a_mode===x[0]}, x[1]); })),
+      h("label", null, h("input", {type:"checkbox", checked:c.b_merge, disabled:locked(), onchange:function(e) { c.b_merge=e.target.checked; save(); }}), "合并进B"),
+      unset || (c.a_mode === "off" && !c.b_merge) ? h("span", {class:"chip"}, "未配置") : null,
+      c.a_mode !== "off" && !c.google_id ? h("span", {class:"chip err"}, "缺 Google A 日历 ID") : null,
+      c.a_mode !== "off" && acl ? h("span", {class:"chip err"}, "Google A 未共享给 calsync") : null,
+      c.a_mode !== "off" ? h("input", {type:"text", value:c.google_id, placeholder:"Google A 日历 ID", disabled:locked(), onchange:function(e) { c.google_id=e.target.value.trim(); save(); }}) : null);
   });
-  var mb = M.mirrors.filter(function (x) { return x.b; }).map(function (x) { return x.name; });
-  return h("section", { class: "card" },
-    h("h2", null, "合并进 B（" + bTarget() + " 主日历）"),
-    h("p", { class: "sub" }, "Outlook 日历单向写进 B 主日历，不加前缀；你在 B 里自己建的日程不会被碰。"),
-    h("div", null, rows.length ? rows : h("span", { class: "sub" }, "还没收到 Outlook 日历清单。")),
-    mb.length ? h("p", { class: "sub" }, "另外从 iCloud / 订阅合并进 B 的：" + mb.join("、")) : null);
+  var ni = h("input", {type:"text", placeholder:"手动添加日历名"});
+  return h("section", {class:"card"}, h("h2", null, "日历同步"),
+    h("p", {class:"sub"}, "日历名 | A方式 | 合并进B。来源为准；原生未配对日程保留。纯 Google 端日历在手动添加前不可见。新日历默认不同步。"), rows,
+    h("div", {class:"row"}, ni, h("button", {disabled:locked(), onclick:function() { var n=ni.value.trim(); if (n && names.indexOf(n)<0) { M.calendars.push({name:n,google_id:"",a_mode:"off",b_merge:false}); render(); } }}, "添加")));
 }
 
 function museCard() {
   var need = M.mirrors.filter(function (x) { return x._wantA && !x.a; });
-  if (!need.length) return null;
+  var calNeed = M.calendars.filter(function(c) { return c.a_mode !== "off"; });
+  if (!need.length && !calNeed.length) return null;
   var sa = inv().sa_email || "（服务账号邮箱，见 calsync-cli calendars）";
   var acct = inv().a_account || "（账号 A）";
   var tz = inv().timezone || "Asia/Shanghai";
-  var text = "请在 Google 账号 " + acct + " 里为 calsync 建 " + need.length + " 个日历，每个都共享给 calsync 服务账号：\n\n" +
+  var text = "请在 Google 账号 " + acct + " 里创建所需日历或修复共享。共享给 calsync 服务账号 " + sa + "，权限为更改活动（writer）：\n\n" +
     need.map(function (x, i) {
       var nm = x.outlook_name || x.name;
       return (i + 1) + ". 「" + nm + "」\n" +
         "   calendars.insert：summary = \"" + nm + "\"，timeZone = \"" + tz + "\"\n" +
         "   acl.insert（calendarId = 上一步返回的 id）：role = \"writer\"，scope = {type: \"user\", value: \"" + sa + "\"}，sendNotifications = false";
     }).join("\n\n") +
-    "\n\n建好后把每个日历的 ID（…@group.calendar.google.com）按名字回给我。不要往这些日历里加日程，calsync 会写。";
+    "\n\n日历同步共享设置：\n" + calNeed.map(function(c) { return c.name + "：" + (c.google_id || "先创建日历并取得 ID") + "，共享给 " + sa + "，权限：更改活动（writer）。"; }).join("\n") +
+    "\n\n建好后把每个日历的 ID（…@group.calendar.google.com）按名字回给我。按所选方向同步。";
   return h("section", { class: "card" },
-    h("h2", null, "建日历的指令"),
+    h("h2", null, "创建日历 / 修复共享的指令"),
     h("p", { class: "sub" }, "服务账号建不了你账号里的日历，要你自己（或用任何 Calendar API 工具）建。回来的 ID 填进上面对应的「Google A 日历 ID」。"),
     h("pre", null, text),
     h("button", { onclick: function (e) { navigator.clipboard.writeText(text).then(function () { e.target.textContent = "已复制"; }); } }, "复制"));
@@ -313,6 +319,7 @@ function targetLabel(t, row) {
   return "Google A";
 }
 function rowLabel(r) {
+  if (r.kind === "a") return r.name.replace(/^A-/, "") + " · A";
   if (r.kind === "sync") return "Outlook「" + r.name.replace(/^B-/, "") + "」→ " + targetLabel(r.target);
   return r.name + " → " + targetLabel(r.target);
 }
@@ -321,13 +328,16 @@ function previewTable(rows) {
   return h("div", { class: "tw" }, h("table", null,
     h("tr", null, h("th", null, "日历 → 目标"), h("th", null, "新建"), h("th", null, "修改"), h("th", null, "删除"), h("th", null, "现有"), h("th", null, "")),
     rows.map(function (r) {
-      var st = r.state === "new" ? h("span", { class: "chip ok" }, "新增") : r.state === "stop" ? h("span", { class: "chip warn" }, "停止同步，已有的保留") : null;
-      return h("tr", null, h("td", null, rowLabel(r)),
+      var st = r.state === "mode-change" ? h("span", {class:"chip warn"}, "方式变更") : r.state === "unconfigured" ? h("span", {class:"chip"}, "未配置") : r.state === "new" ? h("span", { class: "chip ok" }, "新增") : r.state === "stop" ? h("span", { class: "chip warn" }, "停止同步，已有的保留") : null;
+      return h("tr", null, h("td", null, rowLabel(r), r.kind === "a" ? h("div", {class:"sub"},
+          ["+o","~o","-o","+g","~g","-g"].map(function(k) { return k + "=" + (r[k] || 0); }).join(" ")) : null),
         h("td", { class: "n add" }, r.state === "stop" ? "" : "+" + (r.create | 0)),
         h("td", { class: "n chg" }, r.state === "stop" ? "" : "~" + (r.update | 0)),
         h("td", { class: "n del" }, r.state === "stop" ? "" : "-" + (r.delete | 0)),
         h("td", { class: "n" }, r.existing == null ? "" : r.existing),
         h("td", null, st, r.will_create ? h("span", { class: "chip ok" }, "将新建空日历") : null,
+          r.acl_error ? h("span", {class:"chip err"}, r.acl_error) : null,
+          r.warning ? h("div", {class:"chip warn"}, r.warning) : null,
           r.error ? h("div", { class: "errt" }, r.error) : null));
     })));
 }
@@ -337,7 +347,7 @@ function draftCard() {
   if (!d) return null;
   var p = d.preview;
   var errs = p ? (p.errors || []).concat((p.rows || []).filter(function (r) { return r.error; }).map(function (r) { return rowLabel(r) + "：" + r.error; })) : [];
-  var changed = (p && p.rows || []).filter(function (r) { return r.state === "new" || r.state === "stop" || r.will_create || r.create || r.update || r.delete; });
+  var changed = (p && p.rows || []).filter(function (r) { return r.state === "new" || r.state === "stop" || r.state === "mode-change" || r.error || r.warning || r.will_create || r.create || r.update || r.delete; });
   var quiet = (p && p.rows || []).filter(function (r) { return changed.indexOf(r) < 0; });
   return h("section", { class: "card", style: "border-color: var(--accent)" },
     h("h2", null, "待确认：版本 #" + d.id),
@@ -348,7 +358,7 @@ function draftCard() {
       errs.length ? h("div", { class: "banner err" }, h("b", null, "有错误，不能确认："), h("ul", null, errs.map(function (e) { return h("li", null, e); }))) : null,
     ],
     h("div", { class: "row" },
-      h("button", { class: "primary", disabled: !p || errs.length > 0, onclick: function (e) {
+      h("button", { class: "primary", disabled: !p || errs.length > 0 || p.confirm_disabled, title: errs.length ? errs.join("；") : "", onclick: function (e) {
         e.target.disabled = true;
         call("/api/confirm", { rev: d.id }).then(load).catch(function (x) { alert(x.message); load(); });
       } }, "确认生效"),
@@ -370,7 +380,7 @@ function leftCard() {
     left.map(function (l) {
       var queued = pend.some(function (c) { return c.kind === l.kind && c.name === l.name && c.target === l.target; });
       var cnt = l.count < 0 ? "?" : l.count;
-      var what = l.target === "outlook" ? "删掉 Outlook 日历「" + (l.calendar || l.name) + "」（calsync 建的，" + cnt + " 条）" : "删掉 " + targetLabel(l.target) + " 里的 " + cnt + " 条";
+      var what = l.kind === "a" ? "清理 A 的已同步副本（保留来源日程，" + cnt + " 对）" : l.target === "outlook" ? "删掉 Outlook 日历「" + (l.calendar || l.name) + "」（calsync 建的，" + cnt + " 条）" : "删掉 " + targetLabel(l.target) + " 里的 " + cnt + " 条";
       return h("div", { class: "row" }, h("span", { class: "nm" }, rowLabel(l)), h("span", { class: "sub" }, what),
         queued ? h("span", { class: "chip" }, "排队中") : h("button", { class: "danger", onclick: function () {
           if (!confirm(what + "？\n不能撤销。执行时如果实际条数比这里多 10 条以上，会停下不删。")) return;

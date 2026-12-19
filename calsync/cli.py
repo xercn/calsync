@@ -42,20 +42,30 @@ def _resolve(cals, mapping):
         raise LookupError(f"Outlook calendar not found: {mapping.source!r}")
     if len(hits) > 1:
         raise LookupError(f"Outlook calendar name is ambiguous: {mapping.source!r}")
-    if mapping.mode == "two-way" and not hits[0].get("canEdit"):
-        raise LookupError(f"Outlook calendar {mapping.source!r} is read-only; it cannot be two-way")
+    if mapping.mode in ("two-way", "g2o") and not hits[0].get("canEdit"):
+        raise LookupError(f"Outlook calendar {mapping.source!r} is read-only; this mode needs Outlook write access")
     return hits[0]["id"]
 
 
-def _run_two_way(cfg, args, graph, gcal, m, cal_id, mid, narrow, wide):
+def _run_two_way(cfg, args, graph, gcal, m, cal_id, mid, narrow, wide, row=None, caps=None):
     eng = twoway.Engine(graph=graph, gcal=gcal, state=State(os.path.join(cfg.state_dir, "state.db")),
                         cfg=cfg, mapping=m, mid=mid, cal_id=cal_id, narrow=narrow, wide=wide,
                         log=log, dry_run=args.dry_run)
     eng.plan()
+    if row is not None:
+        row.update({k: eng.counts.get(k, 0) + eng.counts.get(k + "i", 0)
+                    for k in ("+o", "~o", "-o", "+g", "~g", "-g")})
+        row.update(create=row["+o"] + row["+g"], update=row["~o"] + row["~g"],
+                   delete=row["-o"] + row["-g"], existing=eng.pair_count)
+        if m.mode == "two-way" and getattr(eng, "unmarked_native", 0) >= twoway.EXTERNAL_WARNING_MIN:
+            row["warning"] = (f"Google 有 {eng.unmarked_native} 条未标记原生日程，可能由外部管理；"
+                              "双向会将其同步到 Outlook，请确认该日历适合双向同步")
+        for side in ("o", "g"):
+            sync.check_cap(caps, (row["kind"], m.name, m.target + ":" + side), row["-" + side])
     reason = eng.guard()
     if reason and not args.force:
         raise sync.GuardTripped(reason)
-    log(f"{m.name} [two-way]: {eng.summary()}{' [dry-run]' if args.dry_run else ''}")
+    log(f"{m.name} [{m.mode}]: {eng.summary()}{' [dry-run]' if args.dry_run else ''}")
     if args.dry_run:
         if args.verbose:
             for kind, label, _ in eng.actions:
@@ -131,17 +141,18 @@ def sync_all(cfg, ctx, *, dry_run, force=False, verbose=False, only=None, caps=N
     narrow, wide = sync.windows(cfg)
     only = set(only or [])
     loc = managed.local(cfg) if cfg.managed_active and not dry_run else None
-    pending = set(loc.get("to_create", [])) & set((loc.get("body") or {}).get("b_merge", [])) if loc else set()
+    pending = set(loc.get("to_create", [])) & managed.creation_names(loc.get("body") or {}) if loc else set()
     eligible = set(will_create) if dry_run else pending
     for m in cfg.mappings:
         if only and m.name not in only:
             continue
         before = len(errors)
-        row = {"kind": "two-way" if m.mode == "two-way" else "sync", "name": m.name, "target": m.target}
+        row = {"kind": "a" if m.target != cfg.b_target else "sync", "name": m.name, "target": m.target}
         rows.append(row)
         try:
-            managed_source = (cfg.managed_active and m.mode == "one-way" and m.target == cfg.b_target
-                              and m.name == "B-" + m.source)
+            managed_source = (cfg.managed_active and
+                              ((m.target == cfg.b_target and m.name == "B-" + m.source)
+                               or (m.name == "A-" + m.source and m.mode in ("g2o", "two-way"))))
             if (managed_source and m.source in eligible
                     and not any(c["name"] == m.source for c in cals)):
                 if dry_run:
@@ -160,9 +171,9 @@ def sync_all(cfg, ctx, *, dry_run, force=False, verbose=False, only=None, caps=N
                 loc["to_create"] = sorted(pending)
                 managed.save_local(cfg, loc)
             mid = render.map_id(cal_id, m.target)
-            if m.mode == "two-way":
+            if m.target != cfg.b_target:
                 ns = argparse.Namespace(dry_run=dry_run, force=force, verbose=verbose)
-                errors += _run_two_way(cfg, ns, graph, gcal, m, cal_id, mid, narrow, wide)
+                errors += _run_two_way(cfg, ns, graph, gcal, m, cal_id, mid, narrow, wide, row, caps)
                 if len(errors) > before:
                     row["error"] = errors[before]
                     log("ERROR " + "\nERROR ".join(errors[before:]))

@@ -130,6 +130,25 @@ When the first real run looks right, enable the scheduler from your workstation:
 5. Add `[managed]` to `config.toml` (see `config.example.toml`). The next run uploads the calendar inventory and imports the
    current config as version 1 without changing any event.
 
+The **日历同步** card controls each calendar's A direction: **不同步 / G→O / O→G / 双向**,
+with a separate **合并进B** checkbox. Newly discovered calendars default to both off and show **未配置**.
+Purely Google-side calendars must be added manually by name and Google ID. A preview checks that each enabled
+Google A calendar is shared with the service account and blocks confirmation until access is ready.
+
+In either single direction, the source is authoritative, paired deletions use the existing delete guard, and
+unpaired native destination events stay untouched. G→O performs no Google writes, including metadata tagging.
+A modes share the same pair state, so switching direction or temporarily disabling a calendar preserves its pairs.
+Stopping leaves synced events in place; explicit A cleanup removes tracked replicas and preserves source originals.
+If a deleted Outlook occurrence must be restored in G→O, the engine tracks a standalone replacement by occurrence key.
+Two-way previews warn at 10 or more unpaired, unmarked native Google events that may be externally managed.
+A preview counts (`+o ~o -o / +g ~g -g`) are at master/pair level (a recurring series counts once); B-merge counts are expanded instances.
+
+Page revisions use `{calendars:[{name,google_id,a_mode,b_merge}],mirrors:[...]}` (`a_mode` is
+`off`, `g2o`, `o2g`, or `two-way`). Old `{b_merge:[...],mirrors:[...]}` revisions still read and leave
+hand-written A mappings in place. V2 generated settings own the A legs, including disabled ones; importing the
+existing configuration expresses its hand-written A mappings and independent B list as one v2 body. No D1 schema
+migration is needed. The TOML `one-way` mode remains an O→G alias; B merging retains its independent planner.
+
 ## Day to day
 
 - Logs: `journalctl -u calsync-poll -n 50` (counts per mapping and errors; `-v` on a manual run prints each change).

@@ -587,14 +587,14 @@ for (const c of [{name:"X",a_mode:"bad"},{name:"X",google_id:"bad"}]) {
         src = src.replace('load().then(tick);','')
         self.node('''
 const nodes = {};
-globalThis.document = {createElement:tag=>({tag,children:[],appendChild(x){this.children.push(x)},addEventListener(){},setAttribute(k,v){this[k]=v}}),createTextNode:text=>({text}),getElementById:id=>nodes[id] || (nodes[id]={addEventListener(){}})};
+globalThis.document = {documentElement:{},querySelectorAll:()=>[],createElement:tag=>({tag,children:[],appendChild(x){this.children.push(x)},addEventListener(){},setAttribute(k,v){this[k]=v}}),createTextNode:text=>({text}),getElementById:id=>nodes[id] || (nodes[id]={addEventListener(){},setAttribute(k,v){this[k]=v}})};
 ''' + src + '''
 S={inventory:{outlook:[{name:"Fresh",canEdit:true}],current:{calendars:[],mirrors:[]}},confirmed:null};
 M=fromBody(emptyBody());
 const text=JSON.stringify(bCard());
-for (const t of ["未配置","日历同步","不同步","合并进B","纯 Google"]) if (!text.includes(t)) throw Error(t);
+for (const t of ["Unconfigured","Calendar sync","Off","Merge into B","Google-only"]) if (!text.includes(t)) throw Error(t);
 const p=JSON.stringify(previewTable([{kind:"a",name:"A-X",target:"g",state:"mode-change","+o":2},{kind:"a",name:"A-Y",target:"g",state:"precheck",acl_error:"Google A 未共享给 calsync"}]));
-if (!p.includes("方式变更") || !p.includes("Google A 未共享给 calsync") || !p.includes("+o=2")) throw Error(p);
+if (!p.includes("Mode change") || !p.includes("Google A not shared with calsync") || !p.includes("+o=2")) throw Error(p);
 S.draft={id:1,preview:{confirm_disabled:true,errors:["Google A 未共享给 calsync"],rows:[]}};
 if (!JSON.stringify(draftCard()).includes('"disabled":true')) throw Error("confirm not disabled");
 ''')

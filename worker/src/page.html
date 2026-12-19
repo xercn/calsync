@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>calsync 设置</title>
+<title data-i18n="page_title">calsync settings</title>
 <style>
 :root {
   --bg: #f6f7f9; --card: #fff; --fg: #1d2330; --muted: #667085; --line: #e3e6eb;
@@ -20,6 +20,9 @@
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--bg); color: var(--fg); font: 15px/1.5 -apple-system, BlinkMacSystemFont, "PingFang SC", "Segoe UI", sans-serif; }
 main { max-width: 860px; margin: 0 auto; padding: 16px 16px 120px; }
+.language { float: right; display: flex; align-items: center; gap: 3px; margin: 2px 0 8px 10px; }
+.language button { padding: 2px 7px; font-size: 13px; }
+.language button[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); }
 h1 { font-size: 20px; margin: 4px 0 2px; }
 h2 { font-size: 16px; margin: 0 0 4px; }
 .sub { color: var(--muted); font-size: 13px; }
@@ -54,14 +57,553 @@ details summary { cursor: pointer; color: var(--muted); font-size: 13px; }
 </style>
 </head>
 <body>
-<main id="app"><p class="sub">加载中…</p></main>
-<div class="bar" id="bar" hidden><div><span class="msg" id="barmsg"></span><button id="savebtn" class="primary">保存并预演</button></div></div>
+<main>
+<header class="language" data-i18n-aria-label="language_label" aria-label="Language">
+<button type="button" id="lang-en" lang="en" aria-pressed="true">EN</button><span aria-hidden="true"> / </span><button type="button" id="lang-zh" lang="zh-CN" aria-pressed="false">中文</button>
+</header>
+<div id="app"><p class="sub" data-i18n="loading">Loading…</p></div>
+</main>
+<div class="bar" id="bar" hidden><div><span class="msg" id="barmsg"></span><button id="savebtn" class="primary" data-i18n="save_preview">Save and preview</button></div></div>
 <script>
 "use strict";
+// UI language is presentation only: never included in config or API requests.
+const LANGUAGE_KEY = "calsync.language";
+const I18N = {
+  "en": {
+    "named_diagnostic": "{name}: {message}",
+    "error_separator": "; ",
+    "sync_row": "Outlook “{name}” → {target}",
+    "instruction_calendar": "{number}. “{name}”",
+    "instruction_insert": "   calendars.insert: summary = \"{name}\", timeZone = \"{timezone}\"",
+    "server_named_bad_subscription": "{1}: invalid subscription ID",
+    "server_named_invalid_mode": "{1}: invalid A mode",
+    "server_outlook_ambiguous": "Outlook calendar name is ambiguous: {1}",
+    "server_config_version": "Config page shows version #{1} in effect but this machine has #{2}; check {3}",
+    "server_skipped_force": "{1}; skipped (run with --force after checking)",
+    "server_http_status": "HTTP request failed (status {1})",
+    "outlook_named": "Named “{name}” in Outlook",
+    "link_set": "Link: set (added {time})",
+    "unused_links": "Unused links ({count})",
+    "added_at": "Added {time}",
+    "delete_link_prompt": "Delete link “{name}”?",
+    "pending_revision": "Pending confirmation: revision #{id}",
+    "preview_explanation": "Preview at {time}: these are the changes for the first run after confirmation. Only events removed from their source are deleted. Removing a calendar from settings leaves its events in place; clean them up separately under “Events left after stopping sync”.",
+    "unchanged": "{count} other targets unchanged",
+    "cleanup_a": "Clean up synced A copies (keep source events, {count} pairs)",
+    "cleanup_outlook": "Delete Outlook calendar “{name}” (created by calsync, {count} events)",
+    "cleanup_target": "Delete {count} events in {target}",
+    "cleanup_prompt": "{action}?\nThis cannot be undone. Cleanup stops if the actual count exceeds this count by more than 10.",
+    "deleted_count": "Deleted {count} events",
+    "last_contact": "Server last seen: {time}",
+    "last_sync": "Last sync {time}: {result}",
+    "sync_ok": "OK",
+    "sync_errors": "{count} errors",
+    "inventory_age": "Inventory: {time}",
+    "every_minutes": "Every {count} minutes",
+    "next_run": "Next run around {time}",
+    "importing": "Importing the server’s existing settings (revision #{id})…",
+    "confirmed_wait": "Revision #{id} confirmed; waiting for the server (usually within a minute). It previews again before applying and stops if deletions exceed the preview by more than 10.",
+    "revision_failed": "Revision #{id} was not applied (nothing changed):",
+    "revision_applied": "Revision #{id} applied at {time}.",
+    "more_problems": " ({count} more)",
+    "instructions_intro": "Create the required calendars or fix sharing in Google account {account}. Share with calsync service account {email}, with “Make changes to events” (writer) permission:",
+    "instructions_acl": "   acl.insert (calendarId = id returned above): role = \"writer\", scope = {type: \"user\", value: \"{email}\"}, sendNotifications = false",
+    "sharing_settings": "Calendar sync sharing settings:",
+    "sharing_calendar": "{name}: {id}; share with {email}, permission: “Make changes to events” (writer).",
+    "create_first": "Create a calendar first and get its ID",
+    "instructions_end": "After creating the calendars, return each calendar ID (…@group.calendar.google.com) with its name. Sync follows the selected direction.",
+    "never": "Never",
+    "seconds_ago": "{count}s ago",
+    "minutes_ago": "{count}m ago",
+    "hours_ago": "{count}h ago",
+    "days_ago": "{count}d ago",
+    "settings_changed": "Settings changed elsewhere. The page loaded the latest version and discarded your unsaved changes.",
+    "load_failed": "Loading failed: ",
+    "merge_b": "Merge into B",
+    "outlook_name": "Name in Outlook: ",
+    "outlook_conflict": " Outlook already has this calendar name; choose another",
+    "google_id_label": "Google A calendar ID: ",
+    "google_id_hint": "…@group.calendar.google.com (ID of the calendar you created)",
+    "icloud_missing": "Not found in iCloud",
+    "outlook_duplicate": "Outlook has this calendar name; mirroring would duplicate it",
+    "icloud_title": "iCloud calendars",
+    "icloud_help": "Copy selected calendars to Outlook (same-name calendars created by calsync), Google A (create calendars first), or B’s primary calendar. Read-only; iCloud is the source.",
+    "icloud_empty": "No iCloud calendar inventory received yet.",
+    "link_deleted": "Link deleted",
+    "remove": "Remove",
+    "subscription_name": "Name (shown in Outlook / Google)",
+    "subscription_url": "https://… or webcal://…",
+    "name_url_required": "Enter both a name and a link",
+    "name_used": "This name is already in use",
+    "add": "Add",
+    "subscriptions_title": "Subscription calendars",
+    "subscriptions_help": "Treat links like passwords: they are encrypted and only shown as “set” after saving. Do not also subscribe to the same calendar separately in Outlook / Google.",
+    "delete_link": "Delete link",
+    "mode_off": "Off",
+    "mode_two_way": "Two-way",
+    "merge_b_compact": "Merge into B",
+    "unconfigured": "Unconfigured",
+    "missing_google_id": "Missing Google A calendar ID",
+    "google_not_shared": "Google A not shared with calsync",
+    "google_id": "Google A calendar ID",
+    "manual_calendar": "Add calendar name manually",
+    "calendar_sync": "Calendar sync",
+    "calendar_help": "Calendar name | A mode | Merge into B. The source is authoritative; unpaired native events are kept. Google-only calendars appear after you add them manually. New calendars default to Off.",
+    "service_account_hint": "(service account email; see calsync-cli calendars)",
+    "account_a": "(account A)",
+    "instructions_title": "Instructions: create calendars / fix sharing",
+    "instructions_help": "The service account cannot create calendars in your account. Create them yourself or with any Calendar API tool, then enter their IDs in the matching “Google A calendar ID” fields above.",
+    "copied": "Copied",
+    "copy": "Copy",
+    "b_primary": "B primary calendar",
+    "no_entries": "(No entries)",
+    "calendar_target": "Calendar → target",
+    "create": "Create",
+    "update": "Update",
+    "delete": "Delete",
+    "existing": "Existing",
+    "mode_change": "Mode change",
+    "new": "New",
+    "stopping": "Stopping sync; existing events kept",
+    "will_create": "Will create empty calendar",
+    "waiting_preview": "Waiting for the server to preview… It checks every minute; results appear here automatically.",
+    "cannot_confirm": "Errors prevent confirmation: ",
+    "confirm": "Confirm and apply",
+    "repreview": "Preview again",
+    "discard_prompt": "Discard this draft?",
+    "discard": "Discard draft",
+    "leftovers_title": "Events left after stopping sync",
+    "leftovers_help": "Removing a calendar from settings leaves its synced events in place. Clean up only when you no longer need them (deletion cannot be undone).",
+    "queued": "Queued",
+    "cleanup": "Clean up",
+    "recent_cleanups": "Recent cleanups",
+    "failed": "Failed: ",
+    "page_heading": "calsync calendar sync settings",
+    "waiting_refresh": "Waiting for server refresh…",
+    "refresh_inventory": "Refresh inventory",
+    "sync_frequency": "Sync frequency: ",
+    "sync_requested": "Requested; starts within a minute…",
+    "sync_now": "Sync now",
+    "last_errors": "Last sync errors",
+    "inventory_empty": "No calendar inventory received from the server yet. After installing calsync and adding [managed] to its configuration, it uploads the inventory on the next run.",
+    "status_draft": "Draft",
+    "status_confirmed": "Confirmed",
+    "status_applied": "Applied",
+    "status_superseded": "Superseded",
+    "status_failed": "Not applied",
+    "status_discarded": "Discarded",
+    "history": "Revision history",
+    "imported": "Imported from existing settings",
+    "executed_at": "Executed at ",
+    "applied_at": "Applied at ",
+    "target_required": ": choose at least one target",
+    "id_required": ": enter a Google A calendar ID (or uncheck Google A)",
+    "id_invalid": ": invalid Google A calendar ID format",
+    "name_conflict": ": Outlook already has this calendar name; choose another",
+    "unsaved": "Unsaved changes: saving asks the server to preview (about a minute). Review the results before confirming.",
+    "mode_g2o": "G→O",
+    "mode_o2g": "O→G",
+    "a_mode_for": "A sync mode for {name}",
+    "language_label": "Language",
+    "page_title": "calsync settings",
+    "loading": "Loading…",
+    "save_preview": "Save and preview",
+    "server_unauthorized": "unauthorized",
+    "server_bad_request": "bad request",
+    "server_internal_error": "internal error",
+    "server_sub_key_missing": "SUB_KEY not configured",
+    "server_body_too_large": "body too large",
+    "server_invalid_json": "invalid JSON",
+    "server_invalid_body": "body must be an object",
+    "server_invalid_calendars": "calendars invalid",
+    "server_invalid_mode": "invalid A mode",
+    "server_invalid_google_id": "invalid Google A ID",
+    "server_google_used_twice": "Google A calendar used twice",
+    "server_invalid_b_merge": "b_merge invalid",
+    "server_invalid_mirrors": "mirrors invalid",
+    "server_method_not_allowed": "method not allowed",
+    "server_applying": "a confirmed change is still being applied; wait a minute",
+    "server_settings_changed_reload": "settings changed since the page loaded; reload",
+    "server_draft_expired": "that draft is no longer current; reload",
+    "server_settings_changed_save": "settings changed meanwhile; save again",
+    "server_no_preview": "no preview yet",
+    "server_preview_errors": "the preview has errors; fix them or preview again",
+    "server_invalid_link": "link must start with https:// or webcal://",
+    "server_link_in_use": "still used by a saved setting; remove it there first",
+    "server_leftover_gone": "not in the leftover list any more; reload",
+    "server_already_queued": "already queued",
+    "server_not_found": "not found",
+    "server_revision_not_confirmed": "not a confirmed revision",
+    "server_duplicate_calendar": "Duplicate calendar: {1}",
+    "server_duplicate_mirror": "Duplicate mirror name: {1}",
+    "server_duplicate_outlook": "Two mirrors would use the same Outlook calendar: {1}",
+    "server_source_choice": "{1}: choose exactly one of iCloud / subscription",
+    "server_unknown_subscription": "{1}: unknown subscription",
+    "server_mirror_loop": "{1}: a mirrored Outlook calendar cannot also be merged into B (loop)",
+    "server_google_id_format": "{1}: Google A calendar ID looks wrong",
+    "server_google_in_use": "{1}: that Google calendar is already used by another sync",
+    "server_target_required": "{1}: pick at least one target",
+    "server_invalid_minutes": "Minutes must be one of {1}",
+    "server_invalid_mirror": "Mirror #{1} is invalid",
+    "server_text_required": "{1}: must be text",
+    "server_invalid_value": "{1}: invalid value",
+    "server_missing_google_id": "Missing Google A calendar ID",
+    "server_google_not_shared": "Google A not shared with calsync",
+    "server_acl_not_ready": "ACL is not ready; fix sharing and preview again before confirming",
+    "server_externally_managed": "Google has {1} unmarked native events that may be externally managed. Two-way sync will copy them to Outlook; confirm this calendar is suitable for two-way sync.",
+    "server_rename_unsupported": "{1}: renaming its Outlook calendar is not supported; remove it and add it again",
+    "server_outlook_read_only": "Outlook calendar {1} is read-only; this mode needs Outlook write access",
+    "server_subscription_missing": "Subscription link not found on the page",
+    "server_import_mismatch": "Imported settings differ from config.toml",
+    "server_bad_subscription": "Invalid subscription ID",
+    "server_cleanup_missing": "Not in the leftover list (re-added, or already cleaned)",
+    "server_cleanup_resumed": "This calendar is being synced again; nothing deleted",
+    "server_cleanup_unidentified": "Cannot identify the events (source calendar gone); clean up by hand",
+    "server_cleanup_pairs": "More paired events than confirmed; nothing deleted",
+    "server_cleanup_outlook_count": "Outlook calendar now has {1} events, page showed {2}; nothing deleted",
+    "server_cleanup_count": "{1} events now, page showed {2}; nothing deleted",
+    "server_outlook_missing": "Outlook calendar not found: {1}",
+    "server_icloud_missing": "iCloud calendar not found: {1}",
+    "server_icloud_ambiguous": "iCloud calendar ambiguous: {1}",
+    "server_empty_feed": "Subscription feed has no events",
+    "server_icloud_credentials": "No [icloud] credentials configured"
+  },
+  "zh": {
+    "named_diagnostic": "{name}：{message}",
+    "error_separator": "；",
+    "sync_row": "Outlook「{name}」→ {target}",
+    "instruction_calendar": "{number}.「{name}」",
+    "instruction_insert": "   calendars.insert：summary = \"{name}\", timeZone = \"{timezone}\"",
+    "server_named_bad_subscription": "{1}：订阅 ID 无效",
+    "server_named_invalid_mode": "{1}：A 方式无效",
+    "server_outlook_ambiguous": "Outlook 日历名称不唯一：{1}",
+    "server_config_version": "配置页面显示版本 #{1} 已生效，但本机为 #{2}；请检查 {3}",
+    "server_skipped_force": "{1}；已跳过（检查后使用 --force 运行）",
+    "server_http_status": "HTTP 请求失败（状态码 {1}）",
+    "outlook_named": "Outlook 里叫「{name}」",
+    "link_set": "链接：已设置（{time} 加）",
+    "unused_links": "没在用的链接（{count}）",
+    "added_at": "{time} 加",
+    "delete_link_prompt": "删除链接「{name}」？",
+    "pending_revision": "待确认：版本 #{id}",
+    "preview_explanation": "预演于 {time}：下面是确认后第一轮会做的事。删除只发生在来源里已经没了的日程上；从设置里去掉的不会删，留在原处，可在「停止同步后留下的日程」里单独清理。",
+    "unchanged": "其余 {count} 处没有变化",
+    "cleanup_a": "清理 A 的已同步副本（保留来源日程，{count} 对）",
+    "cleanup_outlook": "删掉 Outlook 日历「{name}」（calsync 建的，{count} 条）",
+    "cleanup_target": "删掉 {target} 里的 {count} 条",
+    "cleanup_prompt": "{action}？\n不能撤销。执行时如果实际条数比这里多 10 条以上，会停下不删。",
+    "deleted_count": "删了 {count} 条",
+    "last_contact": "服务器 最近联系：{time}",
+    "last_sync": "上次同步 {time}：{result}",
+    "sync_ok": "正常",
+    "sync_errors": "{count} 个错误",
+    "inventory_age": "清单 {time}",
+    "every_minutes": "每 {count} 分钟",
+    "next_run": "下一轮约 {time}",
+    "importing": "正在从 服务器 现有配置导入（版本 #{id}）…",
+    "confirmed_wait": "版本 #{id} 已确认，等 服务器 执行（一般 1 分钟内）。执行前它会再预演一遍，要删的比预演多 10 条以上就停下不做。",
+    "revision_failed": "版本 #{id} 没有生效（什么都没改）：",
+    "revision_applied": "版本 #{id} 已于 {time} 生效。",
+    "more_problems": "（还有 {count} 处）",
+    "instructions_intro": "请在 Google 账号 {account} 里创建所需日历或修复共享。共享给 calsync 服务账号 {email}，权限为更改活动（writer）：",
+    "instructions_acl": "   acl.insert（calendarId = 上一步返回的 id）：role = \"writer\"，scope = {type: \"user\", value: \"{email}\"}，sendNotifications = false",
+    "sharing_settings": "日历同步共享设置：",
+    "sharing_calendar": "{name}：{id}，共享给 {email}，权限：更改活动（writer）。",
+    "create_first": "先创建日历并取得 ID",
+    "instructions_end": "建好后把每个日历的 ID（…@group.calendar.google.com）按名字回给我。按所选方向同步。",
+    "never": "从未",
+    "seconds_ago": "{count} 秒前",
+    "minutes_ago": "{count} 分钟前",
+    "hours_ago": "{count} 小时前",
+    "days_ago": "{count} 天前",
+    "settings_changed": "设置在别处变了：页面已按最新版本重新载入，刚才没保存的改动丢弃了。",
+    "load_failed": "加载失败：",
+    "merge_b": "合并进 B",
+    "outlook_name": "Outlook 里的名字：",
+    "outlook_conflict": " Outlook 已有同名日历，换个名字",
+    "google_id_label": "Google A 日历 ID：",
+    "google_id_hint": "…@group.calendar.google.com（建好后的日历 ID）",
+    "icloud_missing": "iCloud 里没找到",
+    "outlook_duplicate": "Outlook 有同名日历，进来会重复",
+    "icloud_title": "iCloud 日历",
+    "icloud_help": "勾上的复制到 Outlook（calsync 建的同名日历）、Google A（要先建好日历）、B 主日历；只读，iCloud 是源头。",
+    "icloud_empty": "还没收到 iCloud 日历清单。",
+    "link_deleted": "链接已删除",
+    "remove": "移除",
+    "subscription_name": "名称（Outlook / Google 里显示）",
+    "subscription_url": "https://… 或 webcal://…",
+    "name_url_required": "名称和链接都要填",
+    "name_used": "这个名字已经用过了",
+    "add": "添加",
+    "subscriptions_title": "订阅日历",
+    "subscriptions_help": "链接等于密码：存进去之后只显示「已设置」，加密存放，不再显示。同一个日历别再在 Outlook / Google 里各自订阅。",
+    "delete_link": "删除链接",
+    "mode_off": "不同步",
+    "mode_two_way": "双向",
+    "merge_b_compact": "合并进B",
+    "unconfigured": "未配置",
+    "missing_google_id": "缺 Google A 日历 ID",
+    "google_not_shared": "Google A 未共享给 calsync",
+    "google_id": "Google A 日历 ID",
+    "manual_calendar": "手动添加日历名",
+    "calendar_sync": "日历同步",
+    "calendar_help": "日历名 | A方式 | 合并进B。来源为准；原生未配对日程保留。纯 Google 端日历在手动添加前不可见。新日历默认不同步。",
+    "service_account_hint": "（服务账号邮箱，见 calsync-cli calendars）",
+    "account_a": "（账号 A）",
+    "instructions_title": "创建日历 / 修复共享的指令",
+    "instructions_help": "服务账号建不了你账号里的日历，要你自己（或用任何 Calendar API 工具）建。回来的 ID 填进上面对应的「Google A 日历 ID」。",
+    "copied": "已复制",
+    "copy": "复制",
+    "b_primary": "B 主日历",
+    "no_entries": "（没有条目）",
+    "calendar_target": "日历 → 目标",
+    "create": "新建",
+    "update": "修改",
+    "delete": "删除",
+    "existing": "现有",
+    "mode_change": "方式变更",
+    "new": "新增",
+    "stopping": "停止同步，已有的保留",
+    "will_create": "将新建空日历",
+    "waiting_preview": "等 服务器 预演…（它每分钟来问一次，算完自动显示在这里）",
+    "cannot_confirm": "有错误，不能确认：",
+    "confirm": "确认生效",
+    "repreview": "重新预演",
+    "discard_prompt": "放弃这份草稿？",
+    "discard": "放弃草稿",
+    "leftovers_title": "停止同步后留下的日程",
+    "leftovers_help": "从设置里去掉的日历，已经同步过去的日程原样留着。确认不要了再清理（删除不能撤销）。",
+    "queued": "排队中",
+    "cleanup": "清理",
+    "recent_cleanups": "最近的清理",
+    "failed": "失败 ",
+    "page_heading": "calsync 日历同步设置",
+    "waiting_refresh": "等 服务器 刷新…",
+    "refresh_inventory": "刷新清单",
+    "sync_frequency": "同步频率：",
+    "sync_requested": "已请求，1 分钟内开始…",
+    "sync_now": "立即同步",
+    "last_errors": "上次同步的错误",
+    "inventory_empty": "还没收到 服务器 的日历清单（calsync 装好、配置加了 [managed] 之后，下一轮就会传上来）。",
+    "status_draft": "草稿",
+    "status_confirmed": "已确认",
+    "status_applied": "生效中",
+    "status_superseded": "已被替换",
+    "status_failed": "没生效",
+    "status_discarded": "已放弃",
+    "history": "历史版本",
+    "imported": "从现有配置导入",
+    "executed_at": "执行于 ",
+    "applied_at": "生效于 ",
+    "target_required": "：至少选一个目标",
+    "id_required": "：缺 Google A 日历 ID（或取消勾选 Google A）",
+    "id_invalid": "：Google A 日历 ID 格式不对",
+    "name_conflict": "：Outlook 已有同名日历，换个名字",
+    "unsaved": "有改动没保存：保存后 服务器 先预演（约 1 分钟），你看过再确认。",
+    "mode_g2o": "G→O",
+    "mode_o2g": "O→G",
+    "a_mode_for": "{name} 的 A 同步方式",
+    "language_label": "语言",
+    "page_title": "calsync 设置",
+    "loading": "加载中…",
+    "save_preview": "保存并预演",
+    "server_unauthorized": "未授权",
+    "server_bad_request": "请求无效",
+    "server_internal_error": "服务器内部错误",
+    "server_sub_key_missing": "未配置 SUB_KEY",
+    "server_body_too_large": "请求内容过大",
+    "server_invalid_json": "JSON 格式无效",
+    "server_invalid_body": "设置内容必须是对象",
+    "server_invalid_calendars": "日历设置无效",
+    "server_invalid_mode": "A 同步方式无效",
+    "server_invalid_google_id": "Google A 日历 ID 无效",
+    "server_google_used_twice": "Google A 日历被重复使用",
+    "server_invalid_b_merge": "合并进 B 的设置无效",
+    "server_invalid_mirrors": "镜像设置无效",
+    "server_method_not_allowed": "不支持此请求方法",
+    "server_applying": "已确认的改动正在执行，请稍等一分钟",
+    "server_settings_changed_reload": "页面载入后设置已变化，请重新载入",
+    "server_draft_expired": "这份草稿已过期，请重新载入",
+    "server_settings_changed_save": "设置已变化，请重新保存",
+    "server_no_preview": "尚无预演结果",
+    "server_preview_errors": "预演有错误，请修复或重新预演",
+    "server_invalid_link": "链接必须以 https:// 或 webcal:// 开头",
+    "server_link_in_use": "已保存的设置仍使用此链接，请先从设置中移除",
+    "server_leftover_gone": "已不在遗留日程清单中，请重新载入",
+    "server_already_queued": "已在排队中",
+    "server_not_found": "未找到",
+    "server_revision_not_confirmed": "此版本尚未确认",
+    "server_duplicate_calendar": "日历重复：{1}",
+    "server_duplicate_mirror": "镜像名称重复：{1}",
+    "server_duplicate_outlook": "两个镜像会使用同一个 Outlook 日历：{1}",
+    "server_source_choice": "{1}：iCloud 和订阅必须且只能选一个",
+    "server_unknown_subscription": "{1}：找不到订阅",
+    "server_mirror_loop": "{1}：镜像 Outlook 日历不能再合并进 B（会循环）",
+    "server_google_id_format": "{1}：Google A 日历 ID 格式不对",
+    "server_google_in_use": "{1}：此 Google 日历已用于另一个同步",
+    "server_target_required": "{1}：至少选一个目标",
+    "server_invalid_minutes": "分钟数必须为 {1} 之一",
+    "server_invalid_mirror": "镜像 #{1} 无效",
+    "server_text_required": "{1}：必须为文本",
+    "server_invalid_value": "{1}：无效值",
+    "server_missing_google_id": "缺 Google A 日历 ID",
+    "server_google_not_shared": "Google A 未共享给 calsync",
+    "server_acl_not_ready": "ACL 未就绪，不能确认；请修复共享后重新预演",
+    "server_externally_managed": "Google 有 {1} 条未标记原生日程，可能由外部管理；双向会将其同步到 Outlook，请确认该日历适合双向同步",
+    "server_rename_unsupported": "{1}：不支持重命名其 Outlook 日历，请移除后重新添加",
+    "server_outlook_read_only": "Outlook 日历 {1} 为只读；此方式需要 Outlook 写入权限",
+    "server_subscription_missing": "页面中找不到订阅链接",
+    "server_import_mismatch": "导入的设置与 config.toml 不一致",
+    "server_bad_subscription": "订阅 ID 无效",
+    "server_cleanup_missing": "不在遗留清单中（已重新添加或已清理）",
+    "server_cleanup_resumed": "此日历已恢复同步；未删除任何内容",
+    "server_cleanup_unidentified": "无法识别日程（来源日历已消失）；请手动清理",
+    "server_cleanup_pairs": "配对日程数超过确认时的数量；未删除任何内容",
+    "server_cleanup_outlook_count": "Outlook 日历现在有 {1} 条日程，页面显示 {2} 条；未删除任何内容",
+    "server_cleanup_count": "现在有 {1} 条日程，页面显示 {2} 条；未删除任何内容",
+    "server_outlook_missing": "找不到 Outlook 日历：{1}",
+    "server_icloud_missing": "找不到 iCloud 日历：{1}",
+    "server_icloud_ambiguous": "存在多个同名 iCloud 日历：{1}",
+    "server_empty_feed": "订阅源没有日程",
+    "server_icloud_credentials": "未配置 [icloud] 凭据"
+  }
+};
+var pendingWrites = 0;
+var pendingLoads = 0;
+var language = "en"; // First visit is English, independent of browser language.
+try { if (localStorage.getItem(LANGUAGE_KEY) === "zh") language = "zh"; } catch (_) {}
+function t(key, values) {
+  var text = I18N[language][key];
+  if (text === undefined) throw new Error("Missing translation: " + key);
+  return text.replace(/\{([A-Za-z0-9_]+)\}/g, function (match, name) {
+    return values && Object.prototype.hasOwnProperty.call(values, name) ? String(values[name]) : match;
+  });
+}
+const SERVER_MESSAGES = [
+  ["^Outlook calendar name is ambiguous: (.+)$", "server_outlook_ambiguous"],
+  ["^config page shows version #(\\d+) in effect but this machine has #(\\d+|None); check (.+)$", "server_config_version"],
+  ["^HTTP (\\d{3})$", "server_http_status"],
+  ["^unauthorized$", "server_unauthorized"],
+  ["^bad request$", "server_bad_request"],
+  ["^internal error$", "server_internal_error"],
+  ["^SUB_KEY not configured$", "server_sub_key_missing"],
+  ["^body too large$", "server_body_too_large"],
+  ["^invalid JSON$", "server_invalid_json"],
+  ["^body must be an object$", "server_invalid_body"],
+  ["^calendars invalid$", "server_invalid_calendars"],
+  ["^invalid A mode$", "server_invalid_mode"],
+  ["^invalid Google A ID$", "server_invalid_google_id"],
+  ["^Google A calendar used twice$", "server_google_used_twice"],
+  ["^b_merge invalid$", "server_invalid_b_merge"],
+  ["^mirrors invalid$", "server_invalid_mirrors"],
+  ["^method not allowed$", "server_method_not_allowed"],
+  ["^a confirmed change is still being applied; wait a minute$", "server_applying"],
+  ["^settings changed since the page loaded; reload$", "server_settings_changed_reload"],
+  ["^that draft is no longer current; reload$", "server_draft_expired"],
+  ["^settings changed meanwhile; save again$", "server_settings_changed_save"],
+  ["^no preview yet$", "server_no_preview"],
+  ["^the preview has errors; fix them or preview again$", "server_preview_errors"],
+  ["^link must start with https:// or webcal://$", "server_invalid_link"],
+  ["^still used by a saved setting; remove it there first$", "server_link_in_use"],
+  ["^not in the leftover list any more; reload$", "server_leftover_gone"],
+  ["^already queued$", "server_already_queued"],
+  ["^not found$", "server_not_found"],
+  ["^not a confirmed revision$", "server_revision_not_confirmed"],
+  ["^duplicate calendar: (.+)$", "server_duplicate_calendar"],
+  ["^duplicate mirror name: (.+)$", "server_duplicate_mirror"],
+  ["^two mirrors would use the same Outlook calendar: (.+)$", "server_duplicate_outlook"],
+  ["^(.*): exactly one of icloud / sub$", "server_source_choice"],
+  ["^(.*): unknown subscription$", "server_unknown_subscription"],
+  ["^(.*): a mirrored Outlook calendar cannot also be merged into B \\(loop\\)$", "server_mirror_loop"],
+  ["^(.*): Google A calendar ID looks wrong$", "server_google_id_format"],
+  ["^(.*): that Google calendar is already used by another sync$", "server_google_in_use"],
+  ["^(.*): pick at least one target$", "server_target_required"],
+  ["^minutes must be one of (.+)$", "server_invalid_minutes"],
+  ["^mirror #(\\d+) invalid$", "server_invalid_mirror"],
+  ["^(.+): not a string$", "server_text_required"],
+  ["^(.+): invalid$", "server_invalid_value"],
+  ["^缺 Google A 日历 ID$", "server_missing_google_id"],
+  ["^Google A 未共享给 calsync$", "server_google_not_shared"],
+  ["^ACL 未就绪，不能确认；请修复共享后重新预演$", "server_acl_not_ready"],
+  ["^Google 有 (\\d+) 条未标记原生日程，可能由外部管理；双向会将其同步到 Outlook，请确认该日历适合双向同步$", "server_externally_managed"],
+  ["^(.+): renaming its Outlook calendar is not supported; remove it and add it again$", "server_rename_unsupported"],
+  ["^Outlook calendar (.+) is read-only; this mode needs Outlook write access$", "server_outlook_read_only"],
+  ["^subscription link not found on the page$", "server_subscription_missing"],
+  ["^imported settings differ from config.toml$", "server_import_mismatch"],
+  ["^bad subscription id$", "server_bad_subscription"],
+  ["^not in the leftover list \\(re-added, or already cleaned\\)$", "server_cleanup_missing"],
+  ["^this calendar is being synced again; nothing deleted$", "server_cleanup_resumed"],
+  ["^cannot identify the events \\(source calendar gone\\); clean up by hand$", "server_cleanup_unidentified"],
+  ["^more paired events than confirmed; nothing deleted$", "server_cleanup_pairs"],
+  ["^Outlook calendar now has (\\d+) events, page showed (-?\\d+); nothing deleted$", "server_cleanup_outlook_count"],
+  ["^(\\d+) events now, page showed (-?\\d+); nothing deleted$", "server_cleanup_count"],
+  ["^Outlook calendar not found: (.+)$", "server_outlook_missing"],
+  ["^iCloud calendar not found: (.+)$", "server_icloud_missing"],
+  ["^iCloud calendar ambiguous: (.+)$", "server_icloud_ambiguous"],
+  ["^subscription feed has no events$", "server_empty_feed"],
+  ["^no \\[icloud\\] credentials configured$", "server_icloud_credentials"],
+  ["^(.+): bad subscription id$", "server_named_bad_subscription"],
+  ["^(.+): invalid A mode$", "server_named_invalid_mode"],
+  ["^(.+); skipped \\(run with --force after checking\\)$", "server_skipped_force"]
+].map(function (rule) { return [new RegExp(rule[0]), rule[1]]; });
+function serverText(message) {
+  var text = String(message == null ? "" : message);
+  for (var i = 0; i < SERVER_MESSAGES.length; i++) {
+    var match = SERVER_MESSAGES[i][0].exec(text);
+    if (match) {
+      if (SERVER_MESSAGES[i][1] === "server_skipped_force") match[1] = serverText(match[1]);
+      return t(SERVER_MESSAGES[i][1], match);
+    }
+  }
+  // Legacy ACL errors carry a user calendar name before a Chinese colon.
+  var acl = /^(.*)：(缺 Google A 日历 ID|Google A 未共享给 calsync)$/.exec(text);
+  if (acl) return acl[1] + (language === "zh" ? "：" : ": ") + serverText(acl[2]);
+  // CLI/mirror diagnostics may wrap a known error with a calendar name and class.
+  var named = /^(.+): ((?:[A-Za-z_][A-Za-z0-9_]*Error|GuardTripped|CapExceeded|EmptySource): .+)$/.exec(text);
+  if (named) {
+    var translated = serverText(named[2]);
+    if (translated !== named[2]) return t("named_diagnostic", {name: named[1], message: translated});
+  }
+  var wrapped = /^([A-Za-z_][A-Za-z0-9_]*Error|GuardTripped|CapExceeded|EmptySource): (.*)$/.exec(text);
+  if (wrapped) return wrapped[1] + ": " + serverText(wrapped[2]);
+  // Unknown provider / runtime diagnostics are preserved for troubleshooting.
+  return text;
+}
+function renderLanguage() {
+  document.documentElement.lang = language === "zh" ? "zh-CN" : "en";
+  document.querySelectorAll("[data-i18n]").forEach(function (el) { el.textContent = t(el.getAttribute("data-i18n")); });
+  document.querySelectorAll("[data-i18n-aria-label]").forEach(function (el) { el.setAttribute("aria-label", t(el.getAttribute("data-i18n-aria-label"))); });
+  ["en", "zh"].forEach(function (lang) {
+    var button = document.getElementById("lang-" + lang);
+    button.setAttribute("aria-pressed", String(language === lang));
+    button.disabled = pendingWrites > 0 || pendingLoads > 0;
+  });
+}
+function setLanguage(lang) {
+  if (lang !== "en" && lang !== "zh") return;
+  if (pendingWrites || pendingLoads) return; // Keep actions intact until writes and state reloads settle.
+  // Preserve partially typed input (including the secret subscription URL) and
+  // expanded details in memory only. No extra fetch, save or reload on toggle.
+  var app = document.getElementById("app");
+  var inputs = Array.from(app.querySelectorAll('input[type="text"], input[type="password"]')).map(function (el) { return el.value; });
+  var details = Array.from(app.querySelectorAll("details")).map(function (el) { return el.open; });
+  language = lang;
+  try { localStorage.setItem(LANGUAGE_KEY, language); } catch (_) {}
+  render();
+  app.querySelectorAll('input[type="text"], input[type="password"]').forEach(function (el, i) { el.value = inputs[i]; });
+  app.querySelectorAll("details").forEach(function (el, i) { el.open = details[i]; });
+}
+["en", "zh"].forEach(function (lang) {
+  document.getElementById("lang-" + lang).addEventListener("click", function () { setLanguage(lang); });
+});
+renderLanguage();
+
 var S = null;          // /api/state
 var M = null;          // settings being edited
 var srcId = null;      // revision M was derived from
 var notice = "";
+var loadError = null;
+const SUBSCRIPTION_SUFFIX = " (订阅)"; // Stable calendar-name data, independent of UI language.
 
 function h(tag, attrs) {
   var el = document.createElement(tag);
@@ -82,13 +624,13 @@ function add(el, c) {
   el.appendChild(typeof c === "object" ? c : document.createTextNode(String(c)));
 }
 function clone(x) { return JSON.parse(JSON.stringify(x)); }
-function ago(t) {
-  if (!t) return "从未";
-  var s = Math.max(0, S.now - t);
-  if (s < 90) return s + " 秒前";
-  if (s < 5400) return Math.round(s / 60) + " 分钟前";
-  if (s < 172800) return Math.round(s / 3600) + " 小时前";
-  return Math.round(s / 86400) + " 天前";
+function ago(time) {
+  if (!time) return t("never");
+  var seconds = Math.max(0, S.now - time);
+  if (seconds < 90) return t("seconds_ago", {count: seconds});
+  if (seconds < 5400) return t("minutes_ago", {count: Math.round(seconds / 60)});
+  if (seconds < 172800) return t("hours_ago", {count: Math.round(seconds / 3600)});
+  return t("days_ago", {count: Math.round(seconds / 86400)});
 }
 function hm(t) {
   if (!t) return "";
@@ -98,11 +640,14 @@ function hm(t) {
 
 function call(path, body) {
   var opt = body === undefined ? {} : { method: "POST", headers: { "content-type": "application/json", "x-calsync": "1" }, body: JSON.stringify(body) };
+  if (body !== undefined) { pendingWrites++; renderLanguage(); }
   return fetch(path, opt).then(function (r) {
     return r.json().catch(function () { return { error: "HTTP " + r.status }; }).then(function (j) {
       if (!r.ok) throw new Error(j.error || ("HTTP " + r.status));
       return j;
     });
+  }).finally(function () {
+    if (body !== undefined) { pendingWrites--; renderLanguage(); }
   });
 }
 
@@ -138,19 +683,26 @@ function dirty() { var s = sourceRev(); return !same(strip(M), s ? s.body : empt
 function locked() { return !!S.confirmed; }
 
 function load() {
+  pendingLoads++;
+  renderLanguage();
   return call("/api/state").then(function (st) {
     var prevSrc = srcId, wasDirty = M && dirty();
     S = st;
+    loadError = null;
     var s = sourceRev();
     var id = s ? s.id : null;
     if (M === null || id !== prevSrc) {
-      if (M !== null && wasDirty && id !== prevSrc) notice = "设置在别处变了：页面已按最新版本重新载入，刚才没保存的改动丢弃了。";
+      if (M !== null && wasDirty && id !== prevSrc) notice = "settings_changed";
       M = fromBody(s ? s.body : emptyBody());
       srcId = id;
     }
     render();
   }).catch(function (e) {
-    document.getElementById("app").replaceChildren(h("div", { class: "banner err" }, "加载失败：" + e.message));
+    loadError = e.message;
+    render();
+  }).finally(function () {
+    pendingLoads--;
+    renderLanguage();
   });
 }
 
@@ -173,24 +725,24 @@ function targetOpts(mir) {
   var opts = [];
   opts.push(h("label", null, h("input", { type: "checkbox", checked: mir.outlook, disabled: dis, onchange: function (e) {
     mir.outlook = e.target.checked;
-    if (mir.outlook && !mir.outlook_name && outlookConflict(mir.name, mir)) mir.outlook_name = mir.name + (mir.icloud ? " (iCloud)" : " (订阅)");
+    if (mir.outlook && !mir.outlook_name && outlookConflict(mir.name, mir)) mir.outlook_name = mir.name + (mir.icloud ? " (iCloud)" : SUBSCRIPTION_SUFFIX);
     render();
   } }), "Outlook"));
   opts.push(h("label", null, h("input", { type: "checkbox", checked: mir._wantA, disabled: dis, onchange: function (e) { mir._wantA = e.target.checked; render(); } }), "Google A"));
-  opts.push(h("label", null, h("input", { type: "checkbox", checked: mir.b, disabled: dis, onchange: function (e) { mir.b = e.target.checked; render(); } }), "合并进 B"));
+  opts.push(h("label", null, h("input", { type: "checkbox", checked: mir.b, disabled: dis, onchange: function (e) { mir.b = e.target.checked; render(); } }), t("merge_b")));
   if (mir.outlook) {
     var fixed = wasApplied && wasApplied.outlook;
     var conflict = outlookConflict(oname, mir);
-    if (fixed) opts.push(h("span", { class: "chip" }, "Outlook 里叫「" + (wasApplied.outlook_name || wasApplied.name) + "」"));
+    if (fixed) opts.push(h("span", { class: "chip" }, t("outlook_named", {name: wasApplied.outlook_name || wasApplied.name})));
     else if (mir.outlook_name || conflict) {
-      opts.push(h("span", { class: "full" }, h("span", { class: "sub" }, "Outlook 里的名字："),
+      opts.push(h("span", { class: "full" }, h("span", { class: "sub" }, t("outlook_name")),
         h("input", { type: "text", value: mir.outlook_name || mir.name, disabled: dis, oninput: function (e) { mir.outlook_name = e.target.value.trim(); updateBar(); }, onchange: render }),
-        conflict ? h("span", { class: "chip err" }, " Outlook 已有同名日历，换个名字") : null));
+        conflict ? h("span", { class: "chip err" }, t("outlook_conflict")) : null));
     }
   }
   if (mir._wantA) {
-    opts.push(h("span", { class: "full" }, h("span", { class: "sub" }, "Google A 日历 ID："),
-      h("input", { type: "text", class: "id", value: mir.a || "", placeholder: "…@group.calendar.google.com（建好后的日历 ID）", disabled: dis,
+    opts.push(h("span", { class: "full" }, h("span", { class: "sub" }, t("google_id_label")),
+      h("input", { type: "text", class: "id", value: mir.a || "", placeholder: t("google_id_hint"), disabled: dis,
         oninput: function (e) { mir.a = e.target.value.trim(); updateBar(); }, onchange: render })));
   }
   return opts;
@@ -212,14 +764,14 @@ function icloudCard() {
         render();
       } }), n)),
       h("span", { class: "opts" },
-        missing ? h("span", { class: "chip err" }, "iCloud 里没找到") : null,
-        outNames.indexOf(n) >= 0 && !mir ? h("span", { class: "chip warn" }, "Outlook 有同名日历，进来会重复") : null,
+        missing ? h("span", { class: "chip err" }, t("icloud_missing")) : null,
+        outNames.indexOf(n) >= 0 && !mir ? h("span", { class: "chip warn" }, t("outlook_duplicate")) : null,
         mir ? targetOpts(mir) : null));
   });
   return h("section", { class: "card" },
-    h("h2", null, "iCloud 日历"),
-    h("p", { class: "sub" }, "勾上的复制到 Outlook（calsync 建的同名日历）、Google A（要先建好日历）、B 主日历；只读，iCloud 是源头。"),
-    rows.length ? rows : h("p", { class: "sub" }, "还没收到 iCloud 日历清单。"));
+    h("h2", null, t("icloud_title")),
+    h("p", { class: "sub" }, t("icloud_help")),
+    rows.length ? rows : h("p", { class: "sub" }, t("icloud_empty")));
 }
 
 function subsCard() {
@@ -228,41 +780,41 @@ function subsCard() {
   var rows = mirs.map(function (mir) {
     var s = subLabel[mir.sub];
     return h("div", { class: "row" },
-      h("span", { class: "nm" }, mir.name, h("div", { class: "sub" }, s ? "链接：已设置（" + hm(s.created_at) + " 加）" : "链接已删除")),
+      h("span", { class: "nm" }, mir.name, h("div", { class: "sub" }, s ? t("link_set", {time: hm(s.created_at)}) : t("link_deleted"))),
       h("span", { class: "opts" }, targetOpts(mir),
-        h("button", { disabled: locked(), onclick: function () { M.mirrors = M.mirrors.filter(function (x) { return x !== mir; }); render(); } }, "移除")));
+        h("button", { disabled: locked(), onclick: function () { M.mirrors = M.mirrors.filter(function (x) { return x !== mir; }); render(); } }, t("remove"))));
   });
   var used = {};
   M.mirrors.forEach(function (x) { if (x.sub) used[x.sub] = 1; });
   ["applied", "draft", "confirmed"].forEach(function (k) { if (S[k]) S[k].body.mirrors.forEach(function (x) { if (x.sub) used[x.sub] = 1; }); });
   var unused = S.subs.filter(function (s) { return !used[s.id]; });
-  var nameIn = h("input", { type: "text", placeholder: "名称（Outlook / Google 里显示）", autocomplete: "off" });
-  var urlIn = h("input", { type: "password", placeholder: "https://… 或 webcal://…", autocomplete: "off", style: "flex:1 1 220px" });
+  var nameIn = h("input", { type: "text", placeholder: t("subscription_name"), autocomplete: "off" });
+  var urlIn = h("input", { type: "password", placeholder: t("subscription_url"), autocomplete: "off", style: "flex:1 1 220px" });
   var addBtn = h("button", { disabled: locked(), onclick: function () {
     var name = nameIn.value.trim(), url = urlIn.value.trim();
-    if (!name || !url) { alert("名称和链接都要填"); return; }
-    if (M.mirrors.some(function (x) { return x.name === name; })) { alert("这个名字已经用过了"); return; }
+    if (!name || !url) { alert(t("name_url_required")); return; }
+    if (M.mirrors.some(function (x) { return x.name === name; })) { alert(t("name_used")); return; }
     addBtn.disabled = true;
     call("/api/subs", { label: name, url: url }).then(function (r) {
       urlIn.value = ""; nameIn.value = "";
       M.mirrors.push({ name: name, sub: r.id, outlook: true, outlook_name: "", a: "", _wantA: true, b: false });
       var m = M.mirrors[M.mirrors.length - 1];
-      if (outlookConflict(name, m)) m.outlook_name = name + " (订阅)";
+      if (outlookConflict(name, m)) m.outlook_name = name + SUBSCRIPTION_SUFFIX;
       return call("/api/state").then(function (st) { S = st; render(); });
-    }).catch(function (e) { alert(e.message); addBtn.disabled = false; });
-  } }, "添加");
+    }).catch(function (e) { alert(serverText(e.message)); addBtn.disabled = false; });
+  } }, t("add"));
   return h("section", { class: "card" },
-    h("h2", null, "订阅日历"),
-    h("p", { class: "sub" }, "链接等于密码：存进去之后只显示「已设置」，加密存放，不再显示。同一个日历别再在 Outlook / Google 里各自订阅。"),
+    h("h2", null, t("subscriptions_title")),
+    h("p", { class: "sub" }, t("subscriptions_help")),
     rows,
     h("div", { class: "row" }, nameIn, urlIn, addBtn),
-    unused.length ? h("details", null, h("summary", null, "没在用的链接（" + unused.length + "）"),
+    unused.length ? h("details", null, h("summary", null, t("unused_links", {count: unused.length})),
       unused.map(function (s) {
-        return h("div", { class: "row" }, h("span", { class: "nm" }, s.label), h("span", { class: "sub" }, hm(s.created_at) + " 加"),
+        return h("div", { class: "row" }, h("span", { class: "nm" }, s.label), h("span", { class: "sub" }, t("added_at", {time: hm(s.created_at)})),
           h("button", { class: "danger", onclick: function () {
-            if (!confirm("删除链接「" + s.label + "」？")) return;
-            call("/api/subs/delete", { id: s.id }).then(load).catch(function (e) { alert(e.message); });
-          } }, "删除链接"));
+            if (!confirm(t("delete_link_prompt", {name: s.label}))) return;
+            call("/api/subs/delete", { id: s.id }).then(load).catch(function (e) { alert(serverText(e.message)); });
+          } }, t("delete_link")));
       })) : null);
 }
 
@@ -276,69 +828,69 @@ function bCard() {
     function save() { if (unset) { M.calendars.push(c); unset = false; } render(); }
     var acl = (inv().google_access || {})[c.google_id];
     return h("div", {class:"row"}, h("span", {class:"nm"}, n),
-      h("select", {disabled:locked(), onchange:function(e) { c.a_mode=e.target.value; save(); }},
-        [["off","不同步"],["g2o","G→O"],["o2g","O→G"],["two-way","双向"]].map(function(x) { return h("option", {value:x[0], selected:c.a_mode===x[0]}, x[1]); })),
-      h("label", null, h("input", {type:"checkbox", checked:c.b_merge, disabled:locked(), onchange:function(e) { c.b_merge=e.target.checked; save(); }}), "合并进B"),
-      unset || (c.a_mode === "off" && !c.b_merge) ? h("span", {class:"chip"}, "未配置") : null,
-      c.a_mode !== "off" && !c.google_id ? h("span", {class:"chip err"}, "缺 Google A 日历 ID") : null,
-      c.a_mode !== "off" && acl ? h("span", {class:"chip err"}, "Google A 未共享给 calsync") : null,
-      c.a_mode !== "off" ? h("input", {type:"text", value:c.google_id, placeholder:"Google A 日历 ID", disabled:locked(), onchange:function(e) { c.google_id=e.target.value.trim(); save(); }}) : null);
+      h("select", {"aria-label":t("a_mode_for", {name:n}), disabled:locked(), onchange:function(e) { c.a_mode=e.target.value; save(); }},
+        [["off",t("mode_off")],["g2o",t("mode_g2o")],["o2g",t("mode_o2g")],["two-way",t("mode_two_way")]].map(function(x) { return h("option", {value:x[0], selected:c.a_mode===x[0]}, x[1]); })),
+      h("label", null, h("input", {type:"checkbox", checked:c.b_merge, disabled:locked(), onchange:function(e) { c.b_merge=e.target.checked; save(); }}), t("merge_b_compact")),
+      unset || (c.a_mode === "off" && !c.b_merge) ? h("span", {class:"chip"}, t("unconfigured")) : null,
+      c.a_mode !== "off" && !c.google_id ? h("span", {class:"chip err"}, t("missing_google_id")) : null,
+      c.a_mode !== "off" && acl ? h("span", {class:"chip err"}, t("google_not_shared")) : null,
+      c.a_mode !== "off" ? h("input", {type:"text", value:c.google_id, placeholder:t("google_id"), disabled:locked(), onchange:function(e) { c.google_id=e.target.value.trim(); save(); }}) : null);
   });
-  var ni = h("input", {type:"text", placeholder:"手动添加日历名"});
-  return h("section", {class:"card"}, h("h2", null, "日历同步"),
-    h("p", {class:"sub"}, "日历名 | A方式 | 合并进B。来源为准；原生未配对日程保留。纯 Google 端日历在手动添加前不可见。新日历默认不同步。"), rows,
-    h("div", {class:"row"}, ni, h("button", {disabled:locked(), onclick:function() { var n=ni.value.trim(); if (n && names.indexOf(n)<0) { M.calendars.push({name:n,google_id:"",a_mode:"off",b_merge:false}); render(); } }}, "添加")));
+  var ni = h("input", {type:"text", placeholder:t("manual_calendar")});
+  return h("section", {class:"card"}, h("h2", null, t("calendar_sync")),
+    h("p", {class:"sub"}, t("calendar_help")), rows,
+    h("div", {class:"row"}, ni, h("button", {disabled:locked(), onclick:function() { var n=ni.value.trim(); if (n && names.indexOf(n)<0) { M.calendars.push({name:n,google_id:"",a_mode:"off",b_merge:false}); render(); } }}, t("add"))));
 }
 
 function museCard() {
   var need = M.mirrors.filter(function (x) { return x._wantA && !x.a; });
   var calNeed = M.calendars.filter(function(c) { return c.a_mode !== "off"; });
   if (!need.length && !calNeed.length) return null;
-  var sa = inv().sa_email || "（服务账号邮箱，见 calsync-cli calendars）";
-  var acct = inv().a_account || "（账号 A）";
+  var sa = inv().sa_email || t("service_account_hint");
+  var acct = inv().a_account || t("account_a");
   var tz = inv().timezone || "Asia/Shanghai";
-  var text = "请在 Google 账号 " + acct + " 里创建所需日历或修复共享。共享给 calsync 服务账号 " + sa + "，权限为更改活动（writer）：\n\n" +
+  var text = t("instructions_intro", {account: acct, email: sa}) + "\n\n" +
     need.map(function (x, i) {
       var nm = x.outlook_name || x.name;
-      return (i + 1) + ". 「" + nm + "」\n" +
-        "   calendars.insert：summary = \"" + nm + "\"，timeZone = \"" + tz + "\"\n" +
-        "   acl.insert（calendarId = 上一步返回的 id）：role = \"writer\"，scope = {type: \"user\", value: \"" + sa + "\"}，sendNotifications = false";
-    }).join("\n\n") +
-    "\n\n日历同步共享设置：\n" + calNeed.map(function(c) { return c.name + "：" + (c.google_id || "先创建日历并取得 ID") + "，共享给 " + sa + "，权限：更改活动（writer）。"; }).join("\n") +
-    "\n\n建好后把每个日历的 ID（…@group.calendar.google.com）按名字回给我。按所选方向同步。";
+      return t("instruction_calendar", {number: i + 1, name: nm}) + "\n" +
+        t("instruction_insert", {name: nm, timezone: tz}) + "\n" +
+        t("instructions_acl", {email: sa});
+    }).join("\n\n") + "\n\n" + t("sharing_settings") + "\n" +
+    calNeed.map(function(c) { return t("sharing_calendar", {name: c.name, id: c.google_id || t("create_first"), email: sa}); }).join("\n") +
+    "\n\n" + t("instructions_end");
   return h("section", { class: "card" },
-    h("h2", null, "创建日历 / 修复共享的指令"),
-    h("p", { class: "sub" }, "服务账号建不了你账号里的日历，要你自己（或用任何 Calendar API 工具）建。回来的 ID 填进上面对应的「Google A 日历 ID」。"),
+    h("h2", null, t("instructions_title")),
+    h("p", { class: "sub" }, t("instructions_help")),
     h("pre", null, text),
-    h("button", { onclick: function (e) { navigator.clipboard.writeText(text).then(function () { e.target.textContent = "已复制"; }); } }, "复制"));
+    h("button", { onclick: function (e) { navigator.clipboard.writeText(text).then(function () { e.target.textContent = t("copied"); }); } }, t("copy")));
 }
 
-function targetLabel(t, row) {
-  if (t === "outlook") return "Outlook";
-  if (t === inv().b_target) return "B 主日历";
+function targetLabel(target) {
+  if (target === "outlook") return "Outlook";
+  if (target === inv().b_target) return t("b_primary");
   return "Google A";
 }
 function rowLabel(r) {
   if (r.kind === "a") return r.name.replace(/^A-/, "") + " · A";
-  if (r.kind === "sync") return "Outlook「" + r.name.replace(/^B-/, "") + "」→ " + targetLabel(r.target);
+  if (r.kind === "sync") return t("sync_row", {name: r.name.replace(/^B-/, ""), target: targetLabel(r.target)});
   return r.name + " → " + targetLabel(r.target);
 }
 function previewTable(rows) {
-  if (!rows || !rows.length) return h("p", { class: "sub" }, "（没有条目）");
+  if (!rows || !rows.length) return h("p", { class: "sub" }, t("no_entries"));
   return h("div", { class: "tw" }, h("table", null,
-    h("tr", null, h("th", null, "日历 → 目标"), h("th", null, "新建"), h("th", null, "修改"), h("th", null, "删除"), h("th", null, "现有"), h("th", null, "")),
+    h("tr", null, h("th", null, t("calendar_target")), h("th", null, t("create")), h("th", null, t("update")), h("th", null, t("delete")), h("th", null, t("existing")), h("th", null, "")),
     rows.map(function (r) {
-      var st = r.state === "mode-change" ? h("span", {class:"chip warn"}, "方式变更") : r.state === "unconfigured" ? h("span", {class:"chip"}, "未配置") : r.state === "new" ? h("span", { class: "chip ok" }, "新增") : r.state === "stop" ? h("span", { class: "chip warn" }, "停止同步，已有的保留") : null;
+      var st = r.state === "mode-change" ? h("span", {class:"chip warn"}, t("mode_change")) : r.state === "unconfigured" ? h("span", {class:"chip"}, t("unconfigured")) : r.state === "new" ? h("span", { class: "chip ok" }, t("new")) : r.state === "stop" ? h("span", { class: "chip warn" }, t("stopping")) : null;
       return h("tr", null, h("td", null, rowLabel(r), r.kind === "a" ? h("div", {class:"sub"},
           ["+o","~o","-o","+g","~g","-g"].map(function(k) { return k + "=" + (r[k] || 0); }).join(" ")) : null),
         h("td", { class: "n add" }, r.state === "stop" ? "" : "+" + (r.create | 0)),
         h("td", { class: "n chg" }, r.state === "stop" ? "" : "~" + (r.update | 0)),
         h("td", { class: "n del" }, r.state === "stop" ? "" : "-" + (r.delete | 0)),
         h("td", { class: "n" }, r.existing == null ? "" : r.existing),
-        h("td", null, st, r.will_create ? h("span", { class: "chip ok" }, "将新建空日历") : null,
-          r.acl_error ? h("span", {class:"chip err"}, r.acl_error) : null,
-          r.warning ? h("div", {class:"chip warn"}, r.warning) : null,
-          r.error ? h("div", { class: "errt" }, r.error) : null));
+        h("td", null, st, r.will_create ? h("span", { class: "chip ok" }, t("will_create")) : null,
+          r.acl_error ? h("span", {class:"chip err"}, serverText(r.acl_error)) : null,
+          r.warning ? h("div", {class:"chip warn"}, serverText(r.warning)) : null,
+          r.error ? h("div", { class: "errt" }, serverText(r.error)) : null));
     })));
 }
 
@@ -346,27 +898,27 @@ function draftCard() {
   var d = S.draft;
   if (!d) return null;
   var p = d.preview;
-  var errs = p ? (p.errors || []).concat((p.rows || []).filter(function (r) { return r.error; }).map(function (r) { return rowLabel(r) + "：" + r.error; })) : [];
+  var errs = p ? (p.errors || []).map(serverText).concat((p.rows || []).filter(function (r) { return r.error; }).map(function (r) { return t("named_diagnostic", {name: rowLabel(r), message: serverText(r.error)}); })) : [];
   var changed = (p && p.rows || []).filter(function (r) { return r.state === "new" || r.state === "stop" || r.state === "mode-change" || r.error || r.warning || r.will_create || r.create || r.update || r.delete; });
   var quiet = (p && p.rows || []).filter(function (r) { return changed.indexOf(r) < 0; });
   return h("section", { class: "card", style: "border-color: var(--accent)" },
-    h("h2", null, "待确认：版本 #" + d.id),
-    !p ? h("p", null, "等 服务器 预演…（它每分钟来问一次，算完自动显示在这里）") : [
-      h("p", { class: "sub" }, "预演于 " + hm(d.preview_at) + "：下面是确认后第一轮会做的事。删除只发生在来源里已经没了的日程上；从设置里去掉的不会删，留在原处，可在「停止同步后留下的日程」里单独清理。"),
+    h("h2", null, t("pending_revision", {id: d.id})),
+    !p ? h("p", null, t("waiting_preview")) : [
+      h("p", { class: "sub" }, t("preview_explanation", {time: hm(d.preview_at)})),
       previewTable(changed),
-      quiet.length ? h("details", null, h("summary", null, "其余 " + quiet.length + " 处没有变化"), previewTable(quiet)) : null,
-      errs.length ? h("div", { class: "banner err" }, h("b", null, "有错误，不能确认："), h("ul", null, errs.map(function (e) { return h("li", null, e); }))) : null,
+      quiet.length ? h("details", null, h("summary", null, t("unchanged", {count: quiet.length})), previewTable(quiet)) : null,
+      errs.length ? h("div", { class: "banner err" }, h("b", null, t("cannot_confirm")), h("ul", null, errs.map(function (e) { return h("li", null, e); }))) : null,
     ],
     h("div", { class: "row" },
-      h("button", { class: "primary", disabled: !p || errs.length > 0 || p.confirm_disabled, title: errs.length ? errs.join("；") : "", onclick: function (e) {
+      h("button", { class: "primary", disabled: !p || errs.length > 0 || p.confirm_disabled, title: errs.length ? errs.join(t("error_separator")) : "", onclick: function (e) {
         e.target.disabled = true;
-        call("/api/confirm", { rev: d.id }).then(load).catch(function (x) { alert(x.message); load(); });
-      } }, "确认生效"),
-      h("button", { disabled: !p, onclick: function () { call("/api/repreview", { rev: d.id }).then(load).catch(function (x) { alert(x.message); }); } }, "重新预演"),
+        call("/api/confirm", { rev: d.id }).then(load).catch(function (x) { alert(serverText(x.message)); load(); });
+      } }, t("confirm")),
+      h("button", { disabled: !p, onclick: function () { call("/api/repreview", { rev: d.id }).then(load).catch(function (x) { alert(serverText(x.message)); }); } }, t("repreview")),
       h("button", { onclick: function () {
-        if (!confirm("放弃这份草稿？")) return;
-        call("/api/discard", { rev: d.id }).then(function () { M = null; return load(); }).catch(function (x) { alert(x.message); });
-      } }, "放弃草稿")));
+        if (!confirm(t("discard_prompt"))) return;
+        call("/api/discard", { rev: d.id }).then(function () { M = null; return load(); }).catch(function (x) { alert(serverText(x.message)); });
+      } }, t("discard"))));
 }
 
 function leftCard() {
@@ -375,22 +927,22 @@ function leftCard() {
   var recent = S.cleanups.filter(function (c) { return c.status !== "pending"; }).slice(0, 5);
   if (!left.length && !pend.length && !recent.length) return null;
   return h("section", { class: "card" },
-    h("h2", null, "停止同步后留下的日程"),
-    h("p", { class: "sub" }, "从设置里去掉的日历，已经同步过去的日程原样留着。确认不要了再清理（删除不能撤销）。"),
+    h("h2", null, t("leftovers_title")),
+    h("p", { class: "sub" }, t("leftovers_help")),
     left.map(function (l) {
       var queued = pend.some(function (c) { return c.kind === l.kind && c.name === l.name && c.target === l.target; });
       var cnt = l.count < 0 ? "?" : l.count;
-      var what = l.kind === "a" ? "清理 A 的已同步副本（保留来源日程，" + cnt + " 对）" : l.target === "outlook" ? "删掉 Outlook 日历「" + (l.calendar || l.name) + "」（calsync 建的，" + cnt + " 条）" : "删掉 " + targetLabel(l.target) + " 里的 " + cnt + " 条";
+      var what = l.kind === "a" ? t("cleanup_a", {count: cnt}) : l.target === "outlook" ? t("cleanup_outlook", {name: l.calendar || l.name, count: cnt}) : t("cleanup_target", {target: targetLabel(l.target), count: cnt});
       return h("div", { class: "row" }, h("span", { class: "nm" }, rowLabel(l)), h("span", { class: "sub" }, what),
-        queued ? h("span", { class: "chip" }, "排队中") : h("button", { class: "danger", onclick: function () {
-          if (!confirm(what + "？\n不能撤销。执行时如果实际条数比这里多 10 条以上，会停下不删。")) return;
-          call("/api/cleanup", { kind: l.kind, name: l.name, target: l.target }).then(load).catch(function (x) { alert(x.message); });
-        } }, "清理"));
+        queued ? h("span", { class: "chip" }, t("queued")) : h("button", { class: "danger", onclick: function () {
+          if (!confirm(t("cleanup_prompt", {action: what}))) return;
+          call("/api/cleanup", { kind: l.kind, name: l.name, target: l.target }).then(load).catch(function (x) { alert(serverText(x.message)); });
+        } }, t("cleanup")));
     }),
-    recent.length ? h("details", null, h("summary", null, "最近的清理"),
+    recent.length ? h("details", null, h("summary", null, t("recent_cleanups")),
       recent.map(function (c) {
         var r = c.result ? JSON.parse(c.result) : {};
-        return h("div", { class: "sub" }, hm(c.done_at) + " " + rowLabel(c) + "：" + (c.status === "done" ? "删了 " + r.deleted + " 条" : "失败 " + (r.error || "")));
+        return h("div", { class: "sub" }, hm(c.done_at) + " " + t("named_diagnostic", {name: rowLabel(c), message: c.status === "done" ? t("deleted_count", {count: r.deleted}) : t("failed") + serverText(r.error || "")}));
       })) : null);
 }
 
@@ -398,49 +950,52 @@ function statusBlock() {
   var i = inv();
   var lr = i.last_run;
   var stale = !S.agent_seen || S.now - S.agent_seen > 300;
-  var out = [h("h1", null, "calsync 日历同步设置"),
+  var out = [h("h1", null, t("page_heading")),
     h("div", { class: "sub" },
-      h("span", { class: stale ? "chip warn" : "chip ok" }, "服务器 最近联系：" + ago(S.agent_seen)), " ",
-      lr ? h("span", { class: lr.ok ? "chip ok" : "chip err" }, "上次同步 " + hm(lr.at) + (lr.ok ? " 正常" : " 有 " + lr.errors.length + " 个错误")) : null, " ",
-      h("span", { class: "chip" }, "清单 " + ago(i._at)), " ",
-      h("button", { style: "padding:1px 8px;font-size:12px", disabled: S.want_inventory, onclick: function () { call("/api/refresh", {}).then(load); } }, S.want_inventory ? "等 服务器 刷新…" : "刷新清单")),
+      h("span", { class: stale ? "chip warn" : "chip ok" }, t("last_contact", {time: ago(S.agent_seen)})), " ",
+      lr ? h("span", { class: lr.ok ? "chip ok" : "chip err" }, t("last_sync", {time: hm(lr.at), result: lr.ok ? t("sync_ok") : t("sync_errors", {count: lr.errors.length})})) : null, " ",
+      h("span", { class: "chip" }, t("inventory_age", {time: ago(i._at)})), " ",
+      h("button", { style: "padding:1px 8px;font-size:12px", disabled: S.want_inventory, onclick: function () { call("/api/refresh", {}).then(load); } }, S.want_inventory ? t("waiting_refresh") : t("refresh_inventory"))),
     h("div", { class: "row", style: "border:0;padding-top:8px" },
-      h("label", null, "同步频率：",
+      h("label", null, t("sync_frequency"),
         h("select", { style: "font:inherit;padding:3px 6px;border-radius:6px;border:1px solid var(--line);background:var(--card);color:var(--fg)",
           onchange: function (e) {
             var m = Number(e.target.value);
-            call("/api/interval", { minutes: m }).then(load).catch(function (x) { alert(x.message); load(); });
-          } }, S.intervals.map(function (m) { return h("option", { value: String(m), selected: m === S.interval }, "每 " + m + " 分钟"); }))),
-      lr ? h("span", { class: "sub" }, "下一轮约 " + hm(Math.max(lr.at + S.interval * 60, S.now + 60))) : null,
-      h("button", { disabled: !!S.sync_now, onclick: function () { call("/api/sync-now", {}).then(load).catch(function (x) { alert(x.message); }); } },
-        S.sync_now ? "已请求，1 分钟内开始…" : "立即同步"))];
-  if (lr && !lr.ok) out.push(h("details", null, h("summary", null, "上次同步的错误"), h("ul", null, lr.errors.map(function (e) { return h("li", null, e); }))));
-  if (notice) { out.push(h("div", { class: "banner warn" }, notice)); }
-  if (!S.inventory) out.push(h("div", { class: "banner warn" }, "还没收到 服务器 的日历清单（calsync 装好、配置加了 [managed] 之后，下一轮就会传上来）。"));
-  if (S.confirmed) out.push(h("div", { class: "banner" }, S.confirmed.seed ? "正在从 服务器 现有配置导入（版本 #" + S.confirmed.id + "）…" : "版本 #" + S.confirmed.id + " 已确认，等 服务器 执行（一般 1 分钟内）。执行前它会再预演一遍，要删的比预演多 10 条以上就停下不做。"));
+            call("/api/interval", { minutes: m }).then(load).catch(function (x) { alert(serverText(x.message)); load(); });
+          } }, S.intervals.map(function (m) { return h("option", { value: String(m), selected: m === S.interval }, t("every_minutes", {count: m})); }))),
+      lr ? h("span", { class: "sub" }, t("next_run", {time: hm(Math.max(lr.at + S.interval * 60, S.now + 60))})) : null,
+      h("button", { disabled: !!S.sync_now, onclick: function () { call("/api/sync-now", {}).then(load).catch(function (x) { alert(serverText(x.message)); }); } },
+        S.sync_now ? t("sync_requested") : t("sync_now")))];
+  if (lr && !lr.ok) out.push(h("details", null, h("summary", null, t("last_errors")), h("ul", null, lr.errors.map(function (e) { return h("li", null, serverText(e)); }))));
+  if (notice) { out.push(h("div", { class: "banner warn" }, t(notice))); }
+  if (!S.inventory) out.push(h("div", { class: "banner warn" }, t("inventory_empty")));
+  if (S.confirmed) out.push(h("div", { class: "banner" }, S.confirmed.seed ? t("importing", {id: S.confirmed.id}) : t("confirmed_wait", {id: S.confirmed.id})));
   var lastDone = S.history.find(function (r) { return r.status === "applied" || r.status === "failed"; });
   if (lastDone && lastDone.status === "failed") {
-    out.push(h("div", { class: "banner err" }, "版本 #" + lastDone.id + " 没有生效（什么都没改）：",
-      h("ul", null, ((lastDone.result && lastDone.result.errors) || []).map(function (e) { return h("li", null, e); }))));
+    out.push(h("div", { class: "banner err" }, t("revision_failed", {id: lastDone.id}),
+      h("ul", null, ((lastDone.result && lastDone.result.errors) || []).map(function (e) { return h("li", null, serverText(e)); }))));
   } else if (lastDone && S.now - lastDone.applied_at < 3600 && !lastDone.seed) {
-    out.push(h("div", { class: "banner ok" }, "版本 #" + lastDone.id + " 已于 " + hm(lastDone.applied_at) + " 生效。"));
+    out.push(h("div", { class: "banner ok" }, t("revision_applied", {id: lastDone.id, time: hm(lastDone.applied_at)})));
   }
   return out;
 }
 
 function historyCard() {
-  var names = { draft: "草稿", confirmed: "已确认", applied: "生效中", superseded: "已被替换", failed: "没生效", discarded: "已放弃" };
-  return h("details", { class: "card" }, h("summary", null, "历史版本"),
+  var names = { draft: t("status_draft"), confirmed: t("status_confirmed"), applied: t("status_applied"), superseded: t("status_superseded"), failed: t("status_failed"), discarded: t("status_discarded") };
+  return h("details", { class: "card" }, h("summary", null, t("history")),
     h("table", null, S.history.map(function (r) {
       return h("tr", null, h("td", null, "#" + r.id), h("td", null, names[r.status] || r.status), h("td", null, hm(r.created_at)),
-        h("td", { class: "sub" }, r.seed ? "从现有配置导入" : (r.created_by || "")),
-        h("td", { class: "sub" }, r.applied_at ? (r.status === "failed" ? "执行于 " : "生效于 ") + hm(r.applied_at) : ""));
+        h("td", { class: "sub" }, r.seed ? t("imported") : (r.created_by || "")),
+        h("td", { class: "sub" }, r.applied_at ? (r.status === "failed" ? t("executed_at") : t("applied_at")) + hm(r.applied_at) : ""));
     })),
     h("p", { class: "sub" }, "Worker " + S.version + " · " + (S.who || "")));
 }
 
 function render() {
+  renderLanguage();
   var app = document.getElementById("app");
+  if (loadError) { app.replaceChildren(h("div", {class:"banner err"}, t("load_failed") + serverText(loadError))); return; }
+  if (!S) return;
   app.replaceChildren.apply(app, [h("div", null, statusBlock()), draftCard(), icloudCard(), subsCard(), bCard(), museCard(), leftCard(), historyCard()].filter(Boolean));
   updateBar();
 }
@@ -448,10 +1003,10 @@ function render() {
 function problems() {
   var p = [];
   M.mirrors.forEach(function (x) {
-    if (!x.outlook && !x._wantA && !x.b) p.push(x.name + "：至少选一个目标");
-    if (x._wantA && !x.a) p.push(x.name + "：缺 Google A 日历 ID（或取消勾选 Google A）");
-    if (x._wantA && x.a && !/^[A-Za-z0-9._%+-]+@(group\.calendar\.google\.com|gmail\.com)$/.test(x.a)) p.push(x.name + "：Google A 日历 ID 格式不对");
-    if (x.outlook && outlookConflict(x.outlook_name || x.name, x)) p.push(x.name + "：Outlook 已有同名日历，换个名字");
+    if (!x.outlook && !x._wantA && !x.b) p.push(x.name + t("target_required"));
+    if (x._wantA && !x.a) p.push(x.name + t("id_required"));
+    if (x._wantA && x.a && !/^[A-Za-z0-9._%+-]+@(group\.calendar\.google\.com|gmail\.com)$/.test(x.a)) p.push(x.name + t("id_invalid"));
+    if (x.outlook && outlookConflict(x.outlook_name || x.name, x)) p.push(x.name + t("name_conflict"));
   });
   return p;
 }
@@ -462,7 +1017,7 @@ function updateBar() {
   bar.hidden = !d || locked();
   if (bar.hidden) return;
   var p = problems();
-  msg.textContent = p.length ? p[0] + (p.length > 1 ? "（还有 " + (p.length - 1) + " 处）" : "") : "有改动没保存：保存后 服务器 先预演（约 1 分钟），你看过再确认。";
+  msg.textContent = p.length ? p[0] + (p.length > 1 ? t("more_problems", {count: p.length - 1}) : "") : t("unsaved");
   msg.style.color = p.length ? "var(--err)" : "";
   btn.disabled = p.length > 0;
 }
@@ -472,7 +1027,7 @@ document.getElementById("savebtn").addEventListener("click", function () {
   btn.disabled = true;
   call("/api/draft", { base: S.applied ? S.applied.id : null, body: strip(M) })
     .then(function () { M = null; notice = ""; return load(); })
-    .catch(function (e) { alert(e.message); btn.disabled = false; });
+    .catch(function (e) { alert(serverText(e.message)); btn.disabled = false; });
 });
 
 function busy() { return S && ((S.draft && !S.draft.preview) || S.confirmed || S.want_inventory || S.sync_now || S.cleanups.some(function (c) { return c.status === "pending"; })); }

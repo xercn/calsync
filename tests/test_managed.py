@@ -215,6 +215,200 @@ class Base(unittest.TestCase):
         self.assertEqual(self.posted("/agent/applied")[-1], {"rev": 1, "ok": True})
 
 
+class ManagedSourceTest(Base):
+    def managed_config(self, source="Todoist"):
+        text = managed.to_toml({"b_merge": [source]}, B, "/subs")
+        return config.load_with_managed(self.path, text)
+
+    def test_missing_source_preview_then_confirm_does_not_create(self):
+        body = {"b_merge": ["Todoist"], "mirrors": []}
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            self.cycle(draft={"id": 1, "body": body})
+            prev = self.posted("/agent/preview")[-1]
+            self.assertEqual(prev["errors"], [])
+            row = next(r for r in prev["rows"] if r["name"] == "B-Todoist")
+            self.assertEqual(row, {"kind": "sync", "name": "B-Todoist", "target": B,
+                                   "create": 0, "update": 0, "delete": 0, "existing": 0,
+                                   "will_create": True, "state": "new"})
+            self.cycle(confirmed={"id": 1, "body": body, "preview": prev})
+            self.assertEqual(self.posted("/agent/applied")[-1], {"rev": 1, "ok": True})
+            create.assert_not_called()
+        self.assertTrue(self.cfg.managed_active)
+        self.assertEqual(managed.local(self.cfg)["to_create"], ["Todoist"])
+
+    def test_missing_source_apply_creates_once_and_syncs(self):
+        self.cycle(confirmed={"id": 1, "body": {"b_merge": ["Todoist"], "mirrors": []}})
+        cfg = self.cfg
+        graph = self.ctx.graph
+        ctx = types.SimpleNamespace(graph=graph, gcal=self.ctx.gcal, cals=graph.calendars())
+        with mock.patch.object(graph, "create_calendar", wraps=graph.create_calendar) as create, \
+             mock.patch.object(graph, "calendars", return_value=list(ctx.cals)), \
+             mock.patch.object(graph, "calendar_view", wraps=graph.calendar_view) as view, \
+             mock.patch.object(cli.sync, "apply", wraps=sync.apply) as apply:
+            # List results stay stale after creation; the POST response supplies the new ID.
+            for _ in range(2):
+                errs, rows = cli.sync_all(cfg, ctx, dry_run=False, only=["B-Todoist"])
+                self.assertEqual(errs, [])
+                self.assertEqual((rows[0]["create"], rows[0]["update"], rows[0]["delete"]), (0, 0, 0))
+            create.assert_called_once_with("Todoist")
+            self.assertEqual([c.args[0] for c in view.call_args_list], ["new1", "new1"])
+            self.assertEqual(apply.call_count, 2)
+            self.assertEqual(managed.local(cfg)["to_create"], [])
+        ctx.cals = graph.calendars()  # a later round also reuses the calendar
+        with mock.patch.object(graph, "create_calendar") as create:
+            errs, _ = cli.sync_all(cfg, ctx, dry_run=False, only=["B-Todoist"])
+            self.assertEqual(errs, [])
+            create.assert_not_called()
+
+    def test_applied_source_disappears_sync_errors_without_creation(self):
+        self.seed()
+        self.ctx.graph.delete_calendar("c-per")
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            for dry_run in (True, False):
+                errs, rows = cli.sync_all(self.cfg, self.ctx, dry_run=dry_run, only=["B-Personal"])
+                self.assertIn("LookupError: Outlook calendar not found", errs[0])
+                self.assertIn("error", rows[0])
+                self.assertNotIn("will_create", rows[0])
+            create.assert_not_called()
+
+    def test_applied_missing_source_preview_errors_and_confirmation_refused(self):
+        self.seed()
+        body = managed.local(self.cfg)["body"]
+        self.ctx.graph.delete_calendar("c-per")
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            self.cycle(draft={"id": 2, "body": body})
+            prev = self.posted("/agent/preview")[-1]
+            row = next(r for r in prev["rows"] if r["name"] == "B-Personal")
+            self.assertEqual(row["state"], "same")
+            self.assertIn("LookupError: Outlook calendar not found", row["error"])
+            self.assertNotIn("will_create", row)
+            self.cycle(confirmed={"id": 2, "body": body, "preview": prev})
+            self.assertFalse(self.posted("/agent/applied")[-1]["ok"])
+            self.assertEqual(managed.local(self.cfg)["rev"], 1)
+            create.assert_not_called()
+
+    def test_remove_pending_then_readd_authorizes_creation_again(self):
+        body = {"b_merge": ["Krow", "Todoist"], "mirrors": []}
+        self.cycle(confirmed={"id": 1, "body": body})
+        self.assertEqual(managed.local(self.cfg)["to_create"], ["Todoist"])
+        self.cycle(confirmed={"id": 2, "body": {"b_merge": ["Krow"], "mirrors": []}})
+        self.assertEqual(managed.local(self.cfg)["to_create"], [])
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            self.sync_round()
+            create.assert_not_called()
+        self.cycle(confirmed={"id": 3, "body": body})
+        self.assertEqual(managed.local(self.cfg)["to_create"], ["Todoist"])
+        with mock.patch.object(self.ctx.graph, "create_calendar", wraps=self.ctx.graph.create_calendar) as create:
+            self.sync_round()
+            create.assert_called_once_with("Todoist")
+
+    def test_pending_source_resolves_then_disappears_without_recreation(self):
+        self.cycle(confirmed={"id": 1, "body": {"b_merge": ["Todoist"], "mirrors": []}})
+        cal = self.ctx.graph.create_calendar("Todoist")  # created externally before sync
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            self.sync_round()
+            self.assertEqual(managed.local(self.cfg)["to_create"], [])
+            self.ctx.graph.delete_calendar(cal["id"])
+            errs, _ = cli.sync_all(self.cfg, self.ctx, dry_run=False, only=["B-Todoist"])
+            self.assertIn("LookupError: Outlook calendar not found", errs[0])
+            create.assert_not_called()
+
+    def test_source_present_at_confirmation_never_authorizes_creation(self):
+        self.cycle(confirmed={"id": 1, "body": {"b_merge": ["Krow"], "mirrors": []}})
+        self.assertEqual(managed.local(self.cfg)["to_create"], [])
+        self.ctx.graph.delete_calendar("c-krow")
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            errs, _ = cli.sync_all(self.cfg, self.ctx, dry_run=False, only=["B-Krow"])
+            self.assertIn("LookupError: Outlook calendar not found", errs[0])
+            create.assert_not_called()
+
+    def test_created_source_disappears_without_recreation(self):
+        self.cycle(confirmed={"id": 1, "body": {"b_merge": ["Todoist"], "mirrors": []}})
+        self.sync_round()
+        self.ctx.graph.delete_calendar("new1")
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            errs, _ = cli.sync_all(self.cfg, self.ctx, dry_run=False, only=["B-Todoist"])
+            self.assertIn("LookupError: Outlook calendar not found", errs[0])
+            create.assert_not_called()
+
+    def test_creation_permission_consumed_even_if_event_sync_fails(self):
+        self.cycle(confirmed={"id": 1, "body": {"b_merge": ["Todoist"], "mirrors": []}})
+        with mock.patch.object(self.ctx.graph, "calendar_view", side_effect=OSError("read failed")):
+            errs, _ = cli.sync_all(self.cfg, self.ctx, dry_run=False, only=["B-Todoist"])
+            self.assertIn("read failed", errs[0])
+        self.assertEqual(managed.local(self.cfg)["to_create"], [])
+        self.ctx.graph.delete_calendar("new1")
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            errs, _ = cli.sync_all(self.cfg, self.ctx, dry_run=False, only=["B-Todoist"])
+            self.assertIn("LookupError: Outlook calendar not found", errs[0])
+            create.assert_not_called()
+
+    def test_created_normalized_name_uses_returned_id_and_never_recreates(self):
+        self.cycle(confirmed={"id": 1, "body": {"b_merge": [" Todoist "], "mirrors": []}})
+        graph = self.ctx.graph
+        with mock.patch.object(graph, "create_calendar", side_effect=lambda name: Graph.create_calendar(graph, name.strip())) as create, \
+             mock.patch.object(graph, "calendar_view", wraps=graph.calendar_view) as view:
+            errs, _ = cli.sync_all(self.cfg, self.ctx, dry_run=False, only=["B- Todoist "])
+            self.assertEqual(errs, [])
+            view.assert_called_once()
+            self.assertEqual(view.call_args.args[0], "new1")
+            self.assertEqual(managed.local(self.cfg)["to_create"], [])
+            # Later name lookup fails safely if Graph changed the configured name.
+            errs, _ = cli.sync_all(self.cfg, self.ctx, dry_run=False, only=["B- Todoist "])
+            self.assertIn("LookupError: Outlook calendar not found", errs[0])
+            create.assert_called_once_with(" Todoist ")
+
+    def test_hand_written_missing_source_still_errors(self):
+        for mode in ("one-way", "two-way"):
+            with self.subTest(mode=mode), mock.patch.object(self.ctx.graph, "create_calendar") as create:
+                m = config.Mapping("Todoist", B, name="B-Todoist", mode=mode)
+                self.cfg.mappings = [m]
+                self.cfg.mirrors = []
+                with self.assertRaisesRegex(LookupError, "Outlook calendar not found"):
+                    cli._resolve(self.ctx.cals, m)
+                for dry_run in (True, False):
+                    errs, rows = cli.sync_all(self.cfg, self.ctx, dry_run=dry_run)
+                    self.assertIn("LookupError: Outlook calendar not found", errs[0])
+                    self.assertIn("error", rows[0])
+                create.assert_not_called()
+
+    def test_existing_managed_source_does_not_create(self):
+        cfg = self.managed_config("Krow")
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            for dry_run in (True, False):
+                errs, rows = cli.sync_all(cfg, self.ctx, dry_run=dry_run, only=["B-Krow"])
+                self.assertEqual(errs, [])
+                self.assertEqual((rows[0]["create"], rows[0]["update"], rows[0]["delete"]), (1, 0, 0))
+                self.assertNotIn("will_create", rows[0])
+            create.assert_not_called()
+
+    def test_managed_config_keeps_google_a_missing_source_error(self):
+        cfg = self.managed_config()
+        self.ctx.graph.cals = [c for c in self.ctx.graph.cals if c["name"] != "Calendar"]
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            for dry_run in (True, False):
+                errs, _ = cli.sync_all(cfg, self.ctx, dry_run=dry_run, only=["A-Outlook"])
+                self.assertIn("LookupError: Outlook calendar not found", errs[0])
+            create.assert_not_called()
+
+    def test_ambiguous_managed_source_still_errors(self):
+        cfg = self.managed_config("Krow")
+        self.ctx.graph.cals.append({"id": "duplicate", "name": "Krow"})
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            errs, _ = cli.sync_all(cfg, self.ctx, dry_run=False, only=["B-Krow"])
+            self.assertIn("LookupError: Outlook calendar name is ambiguous", errs[0])
+            create.assert_not_called()
+
+    def test_missing_icloud_source_still_errors(self):
+        text = managed.to_toml({"mirrors": [{"name": "Missing", "icloud": "Missing"}]}, B, "/subs")
+        cfg = config.load_with_managed(self.path, text)
+        with mock.patch.object(self.ctx.graph, "create_calendar") as create:
+            for dry_run in (True, False):
+                errs, _ = cli.sync_all(cfg, self.ctx, dry_run=dry_run, only=["Missing"])
+                self.assertIn("LookupError: iCloud calendar not found", errs[0])
+            create.assert_not_called()
+
+
 class GenerateTest(Base):
     def test_current_body(self):
         self.assertEqual(managed.current_body(self.cfg), {

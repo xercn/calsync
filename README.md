@@ -59,6 +59,10 @@ Every Google write uses `sendUpdates=none`.
 
 - Pick which iCloud calendars to mirror (to Outlook / Google account A / merged into account B), which Outlook calendars
   to merge into account B, and add ICS subscription links (stored AES-GCM encrypted; the page only ever shows "set").
+- Newly added page-managed B merges whose Outlook sources are missing preview as empty calendars to be created,
+  with `+0 ~0 -0`; confirmation authorizes creation on the first real sync. Removing an entry cancels pending creation.
+  An applied source that later disappears raises an error and is never recreated automatically.
+  Hand-written mappings still require an existing source.
 - **Every change is previewed first.** Saving creates a draft; the server computes a dry run (`+ ~ -` per target) and
   sends it back; nothing happens until you press *Confirm*. Before applying, the server dry-runs again and refuses if any
   target would now delete more than the preview showed plus 10.

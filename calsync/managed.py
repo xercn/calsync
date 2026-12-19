@@ -360,7 +360,8 @@ def preview(cfg, ctx, api, loc, draft, subs, log):
             o = next((x for x in old.get("mirrors", []) if x["name"] == m["name"]), None)
             if o and o.get("outlook", True) and m.get("outlook", True) and (o.get("outlook_name") or "") != (m.get("outlook_name") or ""):
                 errors.append(f"{m['name']}: renaming its Outlook calendar is not supported; remove it and add it again")
-        errs, rows = sync_all(dcfg, ctx, dry_run=True, only=names(body))
+        added = set(body.get("b_merge", [])) - set(old.get("b_merge", []))
+        errs, rows = sync_all(dcfg, ctx, dry_run=True, only=names(body), will_create=added)
         rows = [r for r in rows if r["kind"] != "two-way"]
         old_p, new_p = pairs(old, cfg.b_target), pairs(body, cfg.b_target)
         for r in rows:
@@ -384,7 +385,9 @@ def apply(cfg, ctx, api, loc, conf, subs, log):
     from .cli import sync_all
     rev, body = conf["id"], conf["body"]
     subs_dir = os.path.join(mdir(cfg), "subs")
-    keep = set(refs(_applied_body(cfg, loc)))
+    old = _applied_body(cfg, loc)
+    added = set(body.get("b_merge", [])) - set(old.get("b_merge", []))
+    keep = set(refs(old))
     try:
         if conf.get("seed"):
             if normalize(body) != normalize(current_body(cfg)):
@@ -398,13 +401,17 @@ def apply(cfg, ctx, api, loc, conf, subs, log):
         if not conf.get("seed"):
             caps = {(r["kind"], r["name"], r["target"]): int(r.get("delete") or 0)
                     for r in (conf.get("preview") or {}).get("rows", []) if r.get("state") != "stop"}
-            errs, _ = sync_all(new_cfg, ctx, dry_run=True, only=names(body), caps=caps)
+            errs, _ = sync_all(new_cfg, ctx, dry_run=True, only=names(body), caps=caps, will_create=added)
             if errs:
                 raise ApplyError(*errs)
-        old = _applied_body(cfg, loc)
+        # Only new names missing at confirmation may create a source. Keep unconsumed
+        # permissions across revisions, but drop removed names and sources now present.
+        to_create = sorted((added | set(loc.get("to_create", []))) & set(body.get("b_merge", []))
+                           - {c["name"] for c in ctx.cals})
         leftovers = _update_leftovers(cfg, ctx, old, body, loc.get("leftovers") or [])
         _write(os.path.join(mdir(cfg), "managed.toml"), text, 0o644)
-        save_local(cfg, {"rev": rev, "body": body, "leftovers": leftovers, "applied_at": time.time()})
+        save_local(cfg, {"rev": rev, "body": body, "leftovers": leftovers,
+                         "to_create": to_create, "applied_at": time.time()})
         _prune_subs(subs_dir, set(refs(body)))
     except (ApplyError, config.ConfigError, ValueError, OSError) as e:
         _prune_subs(subs_dir, keep)

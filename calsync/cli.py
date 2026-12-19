@@ -122,13 +122,17 @@ class Ctx:
         return self._ic
 
 
-def sync_all(cfg, ctx, *, dry_run, force=False, verbose=False, only=None, caps=None):
+def sync_all(cfg, ctx, *, dry_run, force=False, verbose=False, only=None, caps=None, will_create=()):
     """Run all mappings (or only those in `only`). → (errors, rows); rows has one row per target {kind, name, target,
-    create, update, delete, existing, error}."""
+    create, update, delete, existing, error}. `will_create` authorizes dry-run rows for newly added sources only;
+    real runs use the confirmed pending names in managed.json."""
     errors, rows = [], []
     graph, gcal, cals = ctx.graph, ctx.gcal, ctx.cals
     narrow, wide = sync.windows(cfg)
     only = set(only or [])
+    loc = managed.local(cfg) if cfg.managed_active and not dry_run else None
+    pending = set(loc.get("to_create", [])) & set((loc.get("body") or {}).get("b_merge", [])) if loc else set()
+    eligible = set(will_create) if dry_run else pending
     for m in cfg.mappings:
         if only and m.name not in only:
             continue
@@ -136,7 +140,25 @@ def sync_all(cfg, ctx, *, dry_run, force=False, verbose=False, only=None, caps=N
         row = {"kind": "two-way" if m.mode == "two-way" else "sync", "name": m.name, "target": m.target}
         rows.append(row)
         try:
-            cal_id = _resolve(cals, m)
+            managed_source = (cfg.managed_active and m.mode == "one-way" and m.target == cfg.b_target
+                              and m.name == "B-" + m.source)
+            if (managed_source and m.source in eligible
+                    and not any(c["name"] == m.source for c in cals)):
+                if dry_run:
+                    row.update(create=0, update=0, delete=0, existing=0, will_create=True)
+                    log(f"{m.name}: 将新建空日历; +0 ~0 -0 [dry-run]")
+                    continue
+                # Use the POST response: a fresh calendar may not appear in list results yet.
+                created = graph.create_calendar(m.source)
+                cals.append(created)
+                cal_id = created["id"]
+            else:
+                cal_id = _resolve(cals, m)
+            if not dry_run and managed_source and m.source in pending:
+                # Consume permission before syncing events, even if that sync later fails.
+                pending.remove(m.source)
+                loc["to_create"] = sorted(pending)
+                managed.save_local(cfg, loc)
             mid = render.map_id(cal_id, m.target)
             if m.mode == "two-way":
                 ns = argparse.Namespace(dry_run=dry_run, force=force, verbose=verbose)

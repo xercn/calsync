@@ -327,7 +327,8 @@ function previewTable(rows) {
         h("td", { class: "n chg" }, r.state === "stop" ? "" : "~" + (r.update | 0)),
         h("td", { class: "n del" }, r.state === "stop" ? "" : "-" + (r.delete | 0)),
         h("td", { class: "n" }, r.existing == null ? "" : r.existing),
-        h("td", null, st, r.error ? h("div", { class: "errt" }, r.error) : null));
+        h("td", null, st, r.will_create ? h("span", { class: "chip ok" }, "将新建空日历") : null,
+          r.error ? h("div", { class: "errt" }, r.error) : null));
     })));
 }
 
@@ -336,7 +337,7 @@ function draftCard() {
   if (!d) return null;
   var p = d.preview;
   var errs = p ? (p.errors || []).concat((p.rows || []).filter(function (r) { return r.error; }).map(function (r) { return rowLabel(r) + "：" + r.error; })) : [];
-  var changed = (p && p.rows || []).filter(function (r) { return r.state === "new" || r.state === "stop" || r.create || r.update || r.delete; });
+  var changed = (p && p.rows || []).filter(function (r) { return r.state === "new" || r.state === "stop" || r.will_create || r.create || r.update || r.delete; });
   var quiet = (p && p.rows || []).filter(function (r) { return changed.indexOf(r) < 0; });
   return h("section", { class: "card", style: "border-color: var(--accent)" },
     h("h2", null, "待确认：版本 #" + d.id),

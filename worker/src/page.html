@@ -201,6 +201,7 @@ const I18N = {
     "id_invalid": ": invalid Google A calendar ID format",
     "name_conflict": ": Outlook already has this calendar name; choose another",
     "unsaved": "Unsaved changes: saving asks the server to preview (about a minute). Review the results before confirming.",
+    "migrate_format": "The applied settings use the old format. Save and preview to convert them to per-calendar modes; review the preview, then confirm.",
     "mode_g2o": "G→O",
     "mode_o2g": "O→G",
     "a_mode_for": "A sync mode for {name}",
@@ -400,6 +401,7 @@ const I18N = {
     "id_invalid": "：Google A 日历 ID 格式不对",
     "name_conflict": "：Outlook 已有同名日历，换个名字",
     "unsaved": "有改动没保存：保存后 服务器 先预演（约 1 分钟），你看过再确认。",
+    "migrate_format": "当前生效的设置还是旧格式。点“保存并预演”转换为按日历设置模式；看过预演结果再确认。",
     "mode_g2o": "G→O",
     "mode_o2g": "O→G",
     "a_mode_for": "{name} 的 A 同步方式",
@@ -681,6 +683,7 @@ function strip(m) {
 function same(a, b) { return JSON.stringify(strip(fromBody(a))) === JSON.stringify(strip(fromBody(b))); }
 function dirty() { var s = sourceRev(); return !same(strip(M), s ? s.body : emptyBody()); }
 function locked() { return !!S.confirmed; }
+function needsMigration() { return !!(S.applied && !S.draft && !S.confirmed && !Array.isArray(S.applied.body && S.applied.body.calendars)); }
 
 function load() {
   pendingLoads++;
@@ -1013,11 +1016,11 @@ function problems() {
 
 function updateBar() {
   var bar = document.getElementById("bar"), msg = document.getElementById("barmsg"), btn = document.getElementById("savebtn");
-  var d = dirty();
-  bar.hidden = !d || locked();
+  var d = dirty(), mig = !d && needsMigration();
+  bar.hidden = !(d || mig) || locked();
   if (bar.hidden) return;
   var p = problems();
-  msg.textContent = p.length ? p[0] + (p.length > 1 ? t("more_problems", {count: p.length - 1}) : "") : t("unsaved");
+  msg.textContent = p.length ? p[0] + (p.length > 1 ? t("more_problems", {count: p.length - 1}) : "") : t(mig ? "migrate_format" : "unsaved");
   msg.style.color = p.length ? "var(--err)" : "";
   btn.disabled = p.length > 0;
 }

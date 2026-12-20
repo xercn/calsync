@@ -230,6 +230,44 @@ assert.deepEqual(requests.shift(),["/api/confirm",{rev:7}]);
 assert.equal(requests.length,0);
 ''')
 
+    def test_old_format_applied_shows_save_bar_for_migration(self):
+        self.node('''
+fixture();
+S.inventory.current={calendars:[{name:"Work",google_id:"w@group.calendar.google.com",a_mode:"g2o"}]};
+const old={id:2,body:{b_merge:["Work"],mirrors:[]}};
+const fresh={id:3,body:{calendars:[{name:"Work",google_id:"w@group.calendar.google.com",a_mode:"g2o",b_merge:true}],mirrors:[]}};
+// old-format applied, clean, no draft: bar visible with migration message, save posts new format
+S.applied=old; M=fromBody(old.body); render();
+assert.equal(dirty(),false);
+assert.equal(nodes.bar.hidden,false);
+assert.equal(nodes.savebtn.disabled,false);
+assert.equal(nodes.barmsg.textContent,t("migrate_format"));
+setLanguage("zh");
+assert.equal(nodes.barmsg.textContent,I18N.zh.migrate_format);
+setLanguage("en");
+fetch=async (path,options)=> {requests.push([path,JSON.parse(options.body)]);return {ok:true,json:async()=>({})};};
+load=async()=>{};
+nodes.savebtn.events.click.call(nodes.savebtn);
+await new Promise(resolve=>setImmediate(resolve));
+assert.deepEqual(requests.shift(),["/api/draft",{base:2,body:fresh.body}]);
+// old-format applied but a draft or confirmed lock exists: no migration bar
+S.applied=old; S.draft={id:4,body:fresh.body}; M=fromBody(fresh.body); render();
+assert.equal(nodes.bar.hidden,true);
+S.draft=null; S.confirmed={id:4,body:fresh.body}; M=fromBody(old.body); render();
+assert.equal(nodes.bar.hidden,true);
+S.confirmed=null;
+// new-format applied, clean: hidden (no regression)
+S.applied=fresh; M=fromBody(fresh.body); render();
+assert.equal(nodes.bar.hidden,true);
+// dirty: visible with unsaved message, for both formats
+M.calendars[0].a_mode="o2g"; render();
+assert.equal(nodes.bar.hidden,false);
+assert.equal(nodes.barmsg.textContent,t("unsaved"));
+S.applied=old; render();
+assert.equal(nodes.bar.hidden,false);
+assert.equal(nodes.barmsg.textContent,t("unsaved"));
+''')
+
     def test_toggle_waits_for_pending_write_without_recreating_action_buttons(self):
         self.node('''
 fixture(); render();

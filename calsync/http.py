@@ -1,4 +1,5 @@
 """HTTP requests with backoff and retry (shared by Graph and Google)."""
+import json
 import time
 
 import requests
@@ -9,9 +10,40 @@ RETRY_STATUS = {429, 500, 502, 503, 504}
 
 class HttpError(Exception):
     def __init__(self, status, text, url):
-        super().__init__(f"HTTP {status} {url.split('?')[0]}: {text[:300]}")
         self.status = status
         self.text = text
+        self.reason = self.code = self.message = self.domain = None
+        self.reasons = []
+        self.domains = []
+        try:
+            body = json.loads(text)
+        except (ValueError, TypeError):
+            body = None
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict):
+            entries = error.get("errors", [])
+            for entry in entries if isinstance(entries, list) else []:
+                if isinstance(entry, dict) and isinstance(entry.get("reason"), str):
+                    self.reasons.append(entry["reason"])
+                    self.domains.append(entry.get("domain") if isinstance(entry.get("domain"), str) else None)
+            if self.reasons:
+                self.reason, self.domain = self.reasons[0], self.domains[0]
+            if isinstance(error.get("code"), str):
+                self.code = error["code"]
+            if isinstance(error.get("message"), str):
+                self.message = error["message"]
+        elif isinstance(error, str):
+            self.code = error
+            if isinstance(body.get("error_description"), str):
+                self.message = body["error_description"]
+        labels = [f"{domain}/{reason}" if domain else reason
+                  for reason, domain in zip(self.reasons, self.domains)]
+        if self.code and self.code not in labels:
+            labels.append(self.code)
+        detail = ": ".join(filter(None, [", ".join(labels), self.message]))
+        if not detail:
+            detail = text[:1000]
+        super().__init__(f"HTTP {status} {detail} ({url.split('?')[0]})")
 
 
 def _is_rate_limited_403(resp):

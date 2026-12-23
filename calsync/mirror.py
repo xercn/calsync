@@ -110,7 +110,7 @@ def run(*, mir, cfg, graph, gcal, icloud, state, narrow, wide, dry_run, force, v
         rows += [{"kind": "mirror", "name": mir.name, "target": t, "error": msg} for t in targets]
         return [f"{mir.name}: {msg}"]
     except Exception as e:
-        msg = f"{e.__class__.__name__}: {str(e)[:200]}"
+        msg = f"{e.__class__.__name__}: {e}"
         rows += [{"kind": "mirror", "name": mir.name, "target": t, "error": msg} for t in targets]
         return [f"{mir.name}: {msg}"]
 
@@ -133,7 +133,7 @@ def run(*, mir, cfg, graph, gcal, icloud, state, narrow, wide, dry_run, force, v
             if not dry_run:
                 sync.apply(p, gcal, target)
         except Exception as e:
-            row["error"] = f"{e.__class__.__name__}: {str(e)[:200]}"
+            row["error"] = f"{e.__class__.__name__}: {e}"
             errors.append(f"{mir.name} → {target}: {row['error']}")
 
     # ---- same-named Outlook calendar
@@ -175,7 +175,7 @@ def run(*, mir, cfg, graph, gcal, icloud, state, narrow, wide, dry_run, force, v
                     graph.delete_event(o_id, otz)
                     state.drop_mirror(mid, sid)
         except Exception as e:
-            row["error"] = f"{e.__class__.__name__}: {str(e)[:200]}"
+            row["error"] = f"{e.__class__.__name__}: {e}"
             errors.append(f"{mir.name} → Outlook: {row['error']}")
     return errors
 

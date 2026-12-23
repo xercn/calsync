@@ -454,4 +454,4 @@ class Engine:
             except recur.Unsupported as e:
                 self._err(f"unsupported recurrence ({e}): {label}")
             except Exception as e:  # a single failure does not affect the others
-                self._err(f"{kind} {label}: {e.__class__.__name__}: {str(e)[:200]}")
+                self._err(f"{kind} {label}: {e.__class__.__name__}: {e}")

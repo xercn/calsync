@@ -1,8 +1,13 @@
 import itertools
+import json
 import os
 import tempfile
 import unittest
 from datetime import date, datetime, timezone
+from unittest import mock
+
+from calsync.gcal import GCal
+from calsync.http import HttpError
 
 from calsync import canon, config, recur, render, twoway
 from calsync.state import State
@@ -200,6 +205,52 @@ class EngineTest(unittest.TestCase):
 
     def titles(self):
         return (sorted(e["subject"] for e in self.o.ev.values()), sorted(e["summary"] for e in self.g.ev.values()))
+
+    def test_owner_event_outlook_date_move_retries_and_keeps_pair(self):
+        event = self.g.add("Meet Xu")
+        self.run_once()
+        pair = self.state.pairs("m1")[0]
+        self.o.ev[pair.o_id]["webLink"] = "https://outlook.example/meet-xu"
+        self.o.patch_event(pair.o_id, {"start": {"dateTime": "2026-10-21T09:00:00"},
+                                       "end": {"dateTime": "2026-10-21T10:00:00"}}, TZ)
+        requests = []
+        fake = self.g
+        client = GCal.__new__(GCal)
+        client.write_pause = 0
+
+        def req(method, path, **kw):
+            body = kw["json"]
+            requests.append(body)
+            if "source" in body:
+                raise HttpError(403, json.dumps({"error": {"message": "Creator only", "errors": [
+                    {"domain": "calendar", "reason": "forbiddenForNonCreator"}]}}), path)
+            return mock.Mock(json=lambda: FakeGCal.patch(fake, "t", event["id"], body))
+
+        client._req = req
+        self.g.patch = client.patch
+        self.assertEqual(self.run_once(), "~g=1")
+        self.assertEqual(len(requests), 2)
+        self.assertIn("source", requests[0])
+        self.assertNotIn("source", requests[1])
+        self.assertIn("https://outlook.example/meet-xu", fake.ev[event["id"]]["description"])
+        self.assertTrue(fake.ev[event["id"]]["start"]["dateTime"].startswith("2026-10-21"))
+        updated = self.state.pairs("m1")[0]
+        self.assertEqual((updated.o_id, updated.g_id), (pair.o_id, pair.g_id))
+        self.assertNotEqual(updated.o_hash, pair.o_hash)
+        self.assertEqual(self.run_once(), "no changes")
+
+    def test_execute_preserves_full_provider_error(self):
+        from calsync import sync
+        narrow, wide = sync.windows(self.cfg, NOW)
+        eng = twoway.Engine(graph=self.o, gcal=self.g, state=self.state, cfg=self.cfg, mapping=self.m,
+                            mid="m1", cal_id="cal", narrow=narrow, wide=wide, log=lambda *_: None)
+        message = "Creator only " + "detail " * 80
+        error = HttpError(403, json.dumps({"error": {"message": message, "errors": [
+            {"reason": "forbiddenForNonCreator", "domain": "calendar"}]}}), "https://example")
+        eng.actions = [("~g", "'Meet Xu' @ " + "x" * 300, mock.Mock(side_effect=error))]
+        eng.execute()
+        self.assertEqual(len(eng.errors), 1)
+        self.assertIn(str(error), eng.errors[0])
 
     def test_initial_both_ways_then_stable(self):
         self.o.add("from outlook")

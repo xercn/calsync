@@ -63,6 +63,29 @@ class PageI18nTest(unittest.TestCase):
         result = subprocess.run(["node", "--input-type=module", "-e", DOM + before + SCRIPT + assertions], capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_status_errors_are_visible_banners_in_both_languages(self):
+        self.node(r'''
+fixture();
+const error = "A-Krow: ~g 'Meet Xu' @ 2026-10-21: HttpError: HTTP 403 calendar/forbiddenForNonCreator: The operation can only be performed by the creator of the event. (https://example)";
+for (const lang of ["en", "zh"]) {
+  setLanguage(lang);
+  S.inventory.current_error = error;
+  S.inventory.last_run = {ok:false, at:900, errors:[error]};
+  assert.equal(serverText(error), error);
+  const blocks = statusBlock();
+  const banners = blocks.filter(el => el.className === "banner err");
+  assert.equal(banners.length, 2);
+  for (const key of ["current_error", "last_errors"]) {
+    const banner = banners.find(el => el.textContent.includes(t(key)));
+    assert.ok(banner);
+    assert.ok(banner.textContent.includes(error));
+    assert.equal(banner.attributes.role, "alert");
+    assert.equal(descendants(banner).filter(el => el.tag === "details").length, 0);
+  }
+  assert.equal(blocks.filter(el => el.tag === "details").length, 0);
+}
+''')
+
     def test_first_visit_english_even_with_chinese_browser(self):
         self.assertIn('<html lang="en">', PAGE)
         self.assertIn('id="lang-en"', PAGE)

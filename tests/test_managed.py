@@ -447,6 +447,16 @@ class GenerateTest(Base):
 
 
 class ScheduleTest(Base):
+    def test_after_run_keeps_full_errors_and_caps_count(self):
+        errors = ["A-Krow: " + "context " * 60 +
+                  "HttpError: HTTP 403 calendar/forbiddenForNonCreator: Creator only"] * 25
+        with mock.patch.object(managed, "upload_inventory") as upload:
+            managed.after_run(self.cfg, self.ctx, errors, [], log=lambda *_: None)
+        last = managed._read(os.path.join(managed.mdir(self.cfg), "last_run.json"), None)
+        self.assertFalse(last["ok"])
+        self.assertEqual(last["errors"], errors[:20])
+        self.assertEqual(upload.call_args.kwargs["last_run"], last)
+
     def test_interval_and_due(self):
         self.assertEqual(managed.interval(self.cfg), 10)                  # nothing recorded: default
         self.assertEqual(managed.interval(self.cfg, {"interval": 5}), 5)

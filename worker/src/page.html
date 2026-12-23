@@ -185,6 +185,7 @@ const I18N = {
     "sync_requested": "Requested; starts within a minute…",
     "sync_now": "Sync now",
     "last_errors": "Last sync errors",
+    "current_error": "Current settings error",
     "inventory_empty": "No calendar inventory received from the server yet. After installing calsync and adding [managed] to its configuration, it uploads the inventory on the next run.",
     "status_draft": "Draft",
     "status_confirmed": "Confirmed",
@@ -385,6 +386,7 @@ const I18N = {
     "sync_requested": "已请求，1 分钟内开始…",
     "sync_now": "立即同步",
     "last_errors": "上次同步的错误",
+    "current_error": "当前设置错误",
     "inventory_empty": "还没收到 服务器 的日历清单（calsync 装好、配置加了 [managed] 之后，下一轮就会传上来）。",
     "status_draft": "草稿",
     "status_confirmed": "已确认",
@@ -969,7 +971,8 @@ function statusBlock() {
       lr ? h("span", { class: "sub" }, t("next_run", {time: hm(Math.max(lr.at + S.interval * 60, S.now + 60))})) : null,
       h("button", { disabled: !!S.sync_now, onclick: function () { call("/api/sync-now", {}).then(load).catch(function (x) { alert(serverText(x.message)); }); } },
         S.sync_now ? t("sync_requested") : t("sync_now")))];
-  if (lr && !lr.ok) out.push(h("details", null, h("summary", null, t("last_errors")), h("ul", null, lr.errors.map(function (e) { return h("li", null, serverText(e)); }))));
+  if (lr && !lr.ok) out.push(h("div", { class: "banner err", role: "alert" }, h("strong", null, t("last_errors")), h("ul", null, lr.errors.map(function (e) { return h("li", null, serverText(e)); }))));
+  if (i.current_error) out.push(h("div", { class: "banner err", role: "alert" }, h("strong", null, t("current_error")), h("div", null, serverText(i.current_error))));
   if (notice) { out.push(h("div", { class: "banner warn" }, t(notice))); }
   if (!S.inventory) out.push(h("div", { class: "banner warn" }, t("inventory_empty")));
   if (S.confirmed) out.push(h("div", { class: "banner" }, S.confirmed.seed ? t("importing", {id: S.confirmed.id}) : t("confirmed_wait", {id: S.confirmed.id})));

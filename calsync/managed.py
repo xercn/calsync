@@ -509,7 +509,7 @@ def apply(cfg, ctx, api, loc, conf, subs, log):
         _prune_subs(subs_dir, keep)
         errs = list(e.args) if isinstance(e, ApplyError) else [f"{e.__class__.__name__}: {e}"]
         log(f"config page: version #{rev} NOT applied: {errs[0]}")
-        _post(api, "/agent/applied", {"rev": rev, "ok": False, "errors": [str(x)[:300] for x in errs[:20]]}, log)
+        _post(api, "/agent/applied", {"rev": rev, "ok": False, "errors": [str(x) for x in errs[:20]]}, log)
         return None
     log(f"config page: version #{rev} applied")
     _post(api, "/agent/applied", {"rev": rev, "ok": True}, log)
@@ -622,7 +622,7 @@ def cleanup(cfg, ctx, api, loc, c, log):
         res["ok"] = True
         log(f"config page: cleaned up {c['name']} → {c['target']}: {res['deleted']} deleted")
     except Exception as e:
-        res["error"] = f"{e.__class__.__name__}: {str(e)[:200]}"
+        res["error"] = f"{e.__class__.__name__}: {e}"
         log(f"config page: cleanup {c['name']} → {c['target']} failed: {res['error']}")
     _post(api, "/agent/cleanup", res, log)
 
@@ -630,7 +630,7 @@ def cleanup(cfg, ctx, api, loc, c, log):
 # ---------------------------------------------------------------- inventory
 
 def after_run(cfg, ctx, errors, rows, log=print):
-    last = {"at": int(time.time()), "ok": not errors, "errors": [e[:300] for e in errors[:20]], "rows": rows}
+    last = {"at": int(time.time()), "ok": not errors, "errors": [str(e) for e in errors[:20]], "rows": rows}
     _write(os.path.join(mdir(cfg), "last_run.json"), last, 0o644)
     upload_inventory(cfg, ctx, log, last_run=last)
 

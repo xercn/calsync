@@ -69,7 +69,7 @@ class GCal:
             self._req("GET", self._cal(calendar_id), params={"maxResults": "1", "fields": "items(id)"})
             return None
         except HttpError as e:
-            return f"HTTP {e.status}"
+            return str(e)
 
     def list_marked(self, calendar_id, *, map_id=None, time_min=None, time_max=None):
         """Return {event_id: private_props}, only for events carrying the calsync marker (deleted ones excluded)."""
@@ -130,10 +130,22 @@ class GCal:
                 return out
             params["pageToken"] = token
 
-    def patch(self, calendar_id, event_id, body):
-        r = self._req("PATCH", f"{self._cal(calendar_id)}/{event_id}", params={"sendUpdates": "none"}, json=body)
+    def _write_event(self, method, calendar_id, event_id, body):
+        path = f"{self._cal(calendar_id)}/{event_id}"
+        try:
+            r = self._req(method, path, params={"sendUpdates": "none"}, json=body)
+        except HttpError as e:
+            if e.status != 403 or "forbiddenForNonCreator" not in e.reasons or "source" not in body:
+                raise
+            # Google source chips are creator-only. The Outlook link remains in
+            # description; retry in place to preserve the event ID and pairing.
+            r = self._req(method, path, params={"sendUpdates": "none"},
+                          json={k: v for k, v in body.items() if k != "source"})
         time.sleep(self.write_pause)
         return r.json()
+
+    def patch(self, calendar_id, event_id, body):
+        return self._write_event("PATCH", calendar_id, event_id, body)
 
     def insert(self, calendar_id, body):
         """Insert with a fixed ID; if the ID already exists (even a deleted one), overwrite the whole event."""
@@ -148,10 +160,7 @@ class GCal:
         return r.json()
 
     def update(self, calendar_id, event_id, body):
-        r = self._req("PUT", f"{self._cal(calendar_id)}/{event_id}", params={"sendUpdates": "none"},
-                      json=body, ok=(200,))
-        time.sleep(self.write_pause)
-        return r.json()
+        return self._write_event("PUT", calendar_id, event_id, body)
 
     def delete(self, calendar_id, event_id):
         self._req("DELETE", f"{self._cal(calendar_id)}/{event_id}", params={"sendUpdates": "none"},

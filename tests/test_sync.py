@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import tempfile
@@ -256,6 +257,101 @@ class HttpTest(unittest.TestCase):
         s.request.side_effect = [self._resp(403, {"error": {"errors": [{"reason": "forbidden"}]}})]
         with self.assertRaises(HttpError):
             request(s, "GET", "https://x", sleep=lambda _: None)
+
+
+CREATOR_MESSAGE = "The operation can only be performed by the creator of the event."
+CREATOR_ERROR = {"error": {"code": 403, "message": CREATOR_MESSAGE,
+                          "errors": [{"domain": "calendar", "reason": "forbiddenForNonCreator"}]}}
+
+
+class ProviderErrorTest(unittest.TestCase):
+    def test_google_reason_and_message_precede_long_url(self):
+        error = HttpError(403, json.dumps(CREATOR_ERROR), "https://example/" + "x" * 400)
+        self.assertEqual(error.reason, "forbiddenForNonCreator")
+        self.assertEqual(error.domain, "calendar")
+        self.assertEqual(error.message, CREATOR_MESSAGE)
+        self.assertIn("HTTP 403 calendar/forbiddenForNonCreator: " + CREATOR_MESSAGE, str(error)[:200])
+
+    def test_graph_and_oauth(self):
+        for body, code in [({"error": {"code": "ErrorAccessDenied", "message": "Access denied"}}, "ErrorAccessDenied"),
+                           ({"error": "invalid_grant", "error_description": "Access denied"}, "invalid_grant")]:
+            error = HttpError(403, json.dumps(body), "https://example")
+            self.assertEqual(error.code, code)
+            self.assertEqual(error.message, "Access denied")
+            self.assertIn(code + ": Access denied", str(error))
+
+    def test_unrecognized_bodies_are_bounded(self):
+        for body in ["not json" * 500, "[]", '{"error": null}', '{"error": {"errors": [null, 5]}}']:
+            error = HttpError(403, body, "https://example")
+            self.assertIsNone(error.reason)
+            self.assertIn(body[:1000], str(error))
+            self.assertLess(len(str(error)), 1100)
+
+
+class GCalSourceTest(unittest.TestCase):
+    def client(self, responses):
+        from calsync.gcal import GCal
+        client = GCal.__new__(GCal)  # no key file or live authentication
+        client.session = mock.Mock()
+        client.session.request.side_effect = responses
+        client._token = lambda: "mock-token"
+        client.write_pause = 0
+        return client
+
+    def response(self, status, body):
+        response = mock.Mock(status_code=status, headers={}, text=json.dumps(body))
+        response.json.return_value = body
+        return response
+
+    def test_owner_patch_and_update_retry_without_mutating_body(self):
+        for method in ("patch", "update"):
+            with self.subTest(method=method):
+                body = {"source": {"title": "Outlook", "url": "https://outlook.example/event"},
+                        "description": "Outlook: https://outlook.example/event", "start": {"date": "2026-10-21"}}
+                client = self.client([self.response(403, CREATOR_ERROR), self.response(200, {"id": "owner", **body})])
+                self.assertEqual(getattr(client, method)("cal", "owner", body)["id"], "owner")
+                calls = client.session.request.call_args_list
+                self.assertEqual(len(calls), 2)
+                self.assertEqual(calls[0].args[0], "PATCH" if method == "patch" else "PUT")
+                self.assertEqual(calls[0].args, calls[1].args)
+                self.assertIn("source", calls[0].kwargs["json"])
+                self.assertEqual(calls[1].kwargs["json"], {k: v for k, v in body.items() if k != "source"})
+                self.assertIn("source", body)
+
+    def test_sa_created_source_retained(self):
+        for method in ("patch", "update"):
+            client = self.client([self.response(200, {"id": "sa"})])
+            body = {"source": {"title": "Outlook"}}
+            getattr(client, method)("cal", "sa", body)
+            self.assertEqual(client.session.request.call_count, 1)
+            self.assertEqual(client.session.request.call_args.kwargs["json"], body)
+
+    def test_no_fallback_for_unrelated_or_sourceless_errors_and_no_third_attempt(self):
+        for method in ("patch", "update"):
+            for status, error, body, count in [
+                (403, CREATOR_ERROR, {}, 1),
+                (403, {"error": {"errors": [{"reason": "forbidden"}]}}, {"source": {}}, 1),
+                (400, CREATOR_ERROR, {"source": {}}, 1),
+                (403, CREATOR_ERROR, {"source": {}}, 2),
+            ]:
+                with self.subTest(method=method, status=status, body=body, count=count):
+                    client = self.client([self.response(status, error) for _ in range(count)])
+                    with self.assertRaises(HttpError) as caught:
+                        getattr(client, method)("cal", "owner", body)
+                    self.assertEqual(client.session.request.call_count, count)
+                    if error == CREATOR_ERROR:
+                        self.assertEqual(caught.exception.message, CREATOR_MESSAGE)
+                        self.assertIn("forbiddenForNonCreator", str(caught.exception))
+
+    def test_insert_conflict_inherits_update_fallback(self):
+        client = self.client([self.response(409, {}), self.response(403, CREATOR_ERROR), self.response(200, {"id": "owner"})])
+        self.assertEqual(client.insert("cal", {"id": "owner", "source": {}}), {"id": "owner"})
+        self.assertEqual([c.args[0] for c in client.session.request.call_args_list], ["POST", "PUT", "PUT"])
+        self.assertNotIn("source", client.session.request.call_args.kwargs["json"])
+
+    def test_check_access_contains_reason(self):
+        client = self.client([self.response(403, CREATOR_ERROR)])
+        self.assertIn("forbiddenForNonCreator", client.check_access("cal"))
 
 
 if __name__ == "__main__":

@@ -176,6 +176,26 @@ class NotifyTest(unittest.TestCase):
         self.assertEqual(self.sent, ["Calendar sync failing", "Calendar sync failing", "Calendar sync recovered"])
         self.assertTrue(os.path.exists(os.path.join(self.dir, "status.json")))
 
+    def test_error_body_and_last_error_are_bounded(self):
+        for errors in (["forbiddenForNonCreator " + "x" * 5000] * 7,
+                       [f"error {i}" for i in range(7)],
+                       ["forbiddenForNonCreator " + "x" * 5000]):
+            with self.subTest(count=len(errors)), mock.patch.object(notify, "send", return_value=True) as send:
+                notify.report(self.cfg, [], now=50)
+                notify.report(self.cfg, errors, now=100)
+                st = notify.report(self.cfg, errors, now=700)
+                body = send.call_args.args[3]
+                self.assertLessEqual(len(body), 4000)
+                lines = body.splitlines()
+                self.assertTrue(all(len(line) <= 700 for line in lines))
+                if len(errors) > 5:
+                    self.assertEqual(len(lines), 6)
+                    self.assertEqual(lines[-1], "+2 more")
+                self.assertTrue(body.startswith(errors[0][:100]))
+                self.assertEqual(st["last_error"], errors[0][:4000])
+                with open(os.path.join(self.dir, "status.json")) as f:
+                    self.assertEqual(json.load(f)["last_error"], errors[0][:4000])
+
     def test_single_blip_is_silent(self):
         notify.report(self.cfg, ["network unreachable"], now=100)
         st = notify.report(self.cfg, [], now=700)
@@ -239,7 +259,7 @@ class TokenRefreshTest(unittest.TestCase):
 class HttpTest(unittest.TestCase):
     def _resp(self, status, body=None, headers=None):
         r = mock.Mock(status_code=status, headers=headers or {}, text="t")
-        r.json.return_value = body or {}
+        r.json.return_value = body if body is not None else {}
         return r
 
     def test_retries_then_ok(self):
@@ -257,6 +277,19 @@ class HttpTest(unittest.TestCase):
         s.request.side_effect = [self._resp(403, {"error": {"errors": [{"reason": "forbidden"}]}})]
         with self.assertRaises(HttpError):
             request(s, "GET", "https://x", sleep=lambda _: None)
+
+    def test_non_google_403_json_shapes_raise_http_error_without_retry(self):
+        for body in ([], ["error"], {"error": "invalid_grant"},
+                     {"error": {"errors": None}}, {"error": {"errors": [None, "error"]}}):
+            with self.subTest(body=body):
+                response = self._resp(403, body)
+                response.text = json.dumps(body)
+                session = mock.Mock()
+                session.request.return_value = response
+                with self.assertRaises(HttpError) as caught:
+                    request(session, "GET", "https://x", sleep=lambda _: None)
+                self.assertEqual(caught.exception.status, 403)
+                self.assertEqual(session.request.call_count, 1)
 
 
 CREATOR_MESSAGE = "The operation can only be performed by the creator of the event."
@@ -339,6 +372,14 @@ class GCalSourceTest(unittest.TestCase):
                     with self.assertRaises(HttpError) as caught:
                         getattr(client, method)("cal", "owner", body)
                     self.assertEqual(client.session.request.call_count, count)
+                    if count == 2:
+                        cause = caught.exception.__cause__
+                        self.assertIsInstance(cause, HttpError)
+                        self.assertIsNot(cause, caught.exception)
+                        self.assertEqual(cause.status, 403)
+                        self.assertIn("forbiddenForNonCreator", str(cause))
+                    else:
+                        self.assertIsNone(caught.exception.__cause__)
                     if error == CREATOR_ERROR:
                         self.assertEqual(caught.exception.message, CREATOR_MESSAGE)
                         self.assertIn("forbiddenForNonCreator", str(caught.exception))

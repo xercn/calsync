@@ -17,6 +17,10 @@ from .http import UA
 
 REPEAT = 24 * 3600
 FAILS_BEFORE_PUSH = 2
+ERROR_LIMIT = 4000
+BODY_LIMIT = 4000
+SUMMARY_LIMIT = 700
+ERROR_COUNT_LIMIT = 5
 
 
 def send(cfg, level, title, body, log=print):
@@ -45,6 +49,14 @@ def _load(path):
         return {"failing": False}
 
 
+def _error_body(errors):
+    lines = [str(e) if len(str(e)) <= SUMMARY_LIMIT else str(e)[:SUMMARY_LIMIT - 3] + "..."
+             for e in errors[:ERROR_COUNT_LIMIT]]
+    omitted = len(errors) - len(lines)
+    suffix = f"\n+{omitted} more" if omitted else ""
+    return "\n".join(lines)[:BODY_LIMIT - len(suffix)] + suffix
+
+
 def report(cfg, errors, log=print, now=None):
     """errors: list of error descriptions from this full-sync run (empty = everything succeeded)."""
     now = now or time.time()
@@ -52,9 +64,9 @@ def report(cfg, errors, log=print, now=None):
     st = _load(path)
     if errors:
         fails = st.get("fails", 1 if st.get("failing") else 0) + 1
-        st.update(fails=fails, since=st.get("since", now) if fails > 1 else now, last_error=errors[0])
+        st.update(fails=fails, since=st.get("since", now) if fails > 1 else now, last_error=str(errors[0])[:ERROR_LIMIT])
         if fails >= FAILS_BEFORE_PUSH and (not st.get("failing") or now - st.get("notified", 0) >= REPEAT):
-            if send(cfg, "normal", "Calendar sync failing", "\n".join(errors), log):
+            if send(cfg, "normal", "Calendar sync failing", _error_body(errors), log):
                 st.update(failing=True, notified=now)
     else:
         if st.get("failing"):

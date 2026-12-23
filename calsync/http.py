@@ -50,10 +50,14 @@ def _is_rate_limited_403(resp):
     if resp.status_code != 403:
         return False
     try:
-        errors = resp.json().get("error", {}).get("errors", [])
+        body = resp.json()
+        error = body.get("error") if isinstance(body, dict) else None
+        errors = error.get("errors", []) if isinstance(error, dict) else []
     except ValueError:
         return False
-    return any(e.get("reason") in ("rateLimitExceeded", "userRateLimitExceeded") for e in errors)
+    return isinstance(errors, list) and any(
+        isinstance(e, dict) and e.get("reason") in ("rateLimitExceeded", "userRateLimitExceeded")
+        for e in errors)
 
 
 def request(session, method, url, *, ok=(200,), tries=6, sleep=time.sleep, **kw):

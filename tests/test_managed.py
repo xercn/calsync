@@ -447,14 +447,16 @@ class GenerateTest(Base):
 
 
 class ScheduleTest(Base):
-    def test_after_run_keeps_full_errors_and_caps_count(self):
-        errors = ["A-Krow: " + "context " * 60 +
-                  "HttpError: HTTP 403 calendar/forbiddenForNonCreator: Creator only"] * 25
+    def test_after_run_caps_error_size_and_count(self):
+        errors = ["A-Krow: HttpError: HTTP 403 calendar/forbiddenForNonCreator: Creator only " +
+                  "context " * 600] * 25
         with mock.patch.object(managed, "upload_inventory") as upload:
             managed.after_run(self.cfg, self.ctx, errors, [], log=lambda *_: None)
         last = managed._read(os.path.join(managed.mdir(self.cfg), "last_run.json"), None)
         self.assertFalse(last["ok"])
-        self.assertEqual(last["errors"], errors[:20])
+        self.assertEqual(last["errors"], [e[:4000] for e in errors[:20]])
+        self.assertEqual(len(last["errors"][0]), 4000)
+        self.assertIn("forbiddenForNonCreator", last["errors"][0])
         self.assertEqual(upload.call_args.kwargs["last_run"], last)
 
     def test_interval_and_due(self):

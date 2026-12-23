@@ -79,7 +79,7 @@ for (const lang of ["en", "zh"]) {
     const banner = banners.find(el => el.textContent.includes(t(key)));
     assert.ok(banner);
     assert.ok(banner.textContent.includes(error));
-    assert.equal(banner.attributes.role, "alert");
+    assert.equal(banner.attributes.role, "status");
     assert.equal(descendants(banner).filter(el => el.tag === "details").length, 0);
   }
   assert.equal(blocks.filter(el => el.tag === "details").length, 0);

@@ -139,8 +139,11 @@ class GCal:
                 raise
             # Google source chips are creator-only. The Outlook link remains in
             # description; retry in place to preserve the event ID and pairing.
-            r = self._req(method, path, params={"sendUpdates": "none"},
-                          json={k: v for k, v in body.items() if k != "source"})
+            try:
+                r = self._req(method, path, params={"sendUpdates": "none"},
+                              json={k: v for k, v in body.items() if k != "source"})
+            except HttpError as retry_error:
+                raise retry_error from e
         time.sleep(self.write_pause)
         return r.json()
 
